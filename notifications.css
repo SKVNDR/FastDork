@@ -1,0 +1,72 @@
+/* Toasts and persistent inline notices share the same four visual cues.
+   The words remain the live region's only text for screen readers. */
+:root {
+  --notice-success: #12653f;
+  --notice-info: #21589e;
+  --notice-warning: #894900;
+  --notice-error: #ac2727;
+}
+
+:root[data-theme="dark"] {
+  --notice-success: #80dfac;
+  --notice-info: #95c7ff;
+  --notice-warning: #ffc474;
+  --notice-error: #ffa8a8;
+}
+
+.sucessCheck,
+#editor-import-status,
+#backupDataStatus {
+  --notice-color: var(--notice-success);
+  --notice-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.3' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='10'/%3E%3Cpath d='m7.5 12 3 3 6-6'/%3E%3C/svg%3E");
+}
+
+.sucessCheck[data-kind="info"] {
+  --notice-color: var(--notice-info);
+  --notice-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.3' stroke-linecap='round'%3E%3Ccircle cx='12' cy='12' r='10'/%3E%3Cpath d='M12 7.5v.1M12 11v5'/%3E%3C/svg%3E");
+}
+
+.sucessCheck[data-kind="warning"],
+#draftWarning,
+.import-interruption {
+  --notice-color: var(--notice-warning);
+  --notice-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m12 2 10.5 18.5h-21zM12 9v4M12 16.5v.1'/%3E%3C/svg%3E");
+}
+
+.sucessCheck[data-kind="error"],
+#backupDataStatus[data-status="error"] {
+  --notice-color: var(--notice-error);
+  --notice-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.3' stroke-linecap='round'%3E%3Ccircle cx='12' cy='12' r='10'/%3E%3Cpath d='m9 9 6 6M9 15l6-6'/%3E%3C/svg%3E");
+}
+
+:is(.sucessCheck, #backupDataStatus, #draftWarning, .import-interruption):not([hidden]):not(:empty) {
+  display: flex;
+  gap: 6px;
+  color: var(--notice-color);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 16px;
+  overflow-wrap: anywhere;
+}
+
+:is(.sucessCheck, #editor-import-status, #backupDataStatus, #draftWarning, .import-interruption)::before {
+  content: "";
+  width: 16px;
+  height: 16px;
+  flex: none;
+  background-color: currentColor;
+  mask: var(--notice-icon) center / contain no-repeat;
+}
+
+.sucessCheck[data-kind] {
+  background: color-mix(in srgb, var(--notice-color) 7%, var(--fd-surface));
+  border-color: color-mix(in srgb, var(--notice-color) 32%, var(--fd-surface));
+  box-shadow: 0 2px 6px rgb(0 0 0 / 10%);
+}
+
+@media (forced-colors: active) {
+  :is(.sucessCheck, #editor-import-status, #backupDataStatus, #draftWarning, .import-interruption)::before {
+    forced-color-adjust: none;
+    background-color: CanvasText;
+  }
+}

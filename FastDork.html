@@ -1,131 +1,115 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 
 <head>
     <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>FastDork</title>
     <link rel="stylesheet" href="style.css" />
+    <link rel="stylesheet" href="settings.css" />
+    <link rel="stylesheet" href="notifications.css" />
+    <link rel="stylesheet" href="theme.css" />
+    <link rel="stylesheet" href="editor.css" />
+    <link rel="stylesheet" href="library.css" />
+    <link rel="stylesheet" href="locale.css" />
+    <script src="Script/locale.js"></script>
+    <script src="Script/theme.js"></script>
 </head>
 
 <body>
     <div class="container">
-        <div id="icetab-container">
-            <div class="icetab current-tab">
-                <span class="tab-symbol tab-logo"><img src="img/logo-white.png" alt="" /></span>
+        <div id="icetab-container" role="tablist" aria-label="FastDork sections">
+            <button type="button" id="fastdork-tab-0" class="icetab current-tab" role="tab" aria-controls="fastdork-panel-0" aria-selected="true" tabindex="0">
+                <span class="tab-symbol tab-logo" aria-hidden="true"><img src="img/logo-white.png" alt="" /></span>
                 <span>FastDork</span>
-            </div>
-            <div class="icetab">
-                <span class="tab-symbol tab-list-icon"></span>
+            </button>
+            <button type="button" id="fastdork-tab-1" class="icetab" role="tab" aria-controls="fastdork-panel-1" aria-selected="false" tabindex="-1">
+                <span class="tab-symbol tab-list-icon" aria-hidden="true"></span>
                 <span>Edit List</span>
-            </div>
-            <div class="icetab">
-                <span class="tab-symbol tab-gear-icon"></span>
+            </button>
+            <button type="button" id="fastdork-tab-2" class="icetab" role="tab" aria-controls="fastdork-panel-2" aria-selected="false" tabindex="-1">
+                <span class="tab-symbol tab-gear-icon" aria-hidden="true"></span>
                 <span>Settings</span>
-            </div>
+            </button>
         </div>
         <div id="icetab-content">
-            <div class="tabcontent main-tab tab-active">
-                <div class="sucessCheck"></div>
+            <div id="fastdork-panel-0" class="tabcontent main-tab tab-active" role="tabpanel" aria-labelledby="fastdork-tab-0">
+                <div class="sucessCheck" role="status" aria-atomic="true"></div>
                 <div class="section-label">Target</div>
                 <div class="line field-row">
                     <label class="field-shell field-mode">
                         <span class="field-icon globe-icon"></span>
-                        <select class="listmod" id="select-mod">
+                        <select class="listmod" id="select-mod" aria-label="Search mode">
+                            <button type="button"><selectedcontent></selectedcontent></button>
                             <option value="0">One Domain</option>
                             <option value="1">One Dork</option>
                         </select>
                     </label>
-                    <select name="list" class="list listmix" id="listmixdomain" hidden>
+                    <select name="list" class="list listmix" id="listmixdomain" aria-label="Domain list" hidden>
                         <option value="0">List Domain</option>
                     </select>
                     <label class="field-shell field-target">
-                        <input id="target" class="btw" type="text" spellcheck="false" name="scope" placeholder="example.com" />
+                        <input id="target" class="btw" type="text" spellcheck="false" name="scope" placeholder="example.com" aria-label="Target or dork template" />
                     </label>
-                </div>
-                <div class="route-label-grid">
-                    <span>Search Engine</span>
-                    <span>Dork List</span>
                 </div>
                 <div class="line field-row route-row">
-                    <label class="field-shell field-route">
-                        <span class="field-icon search-icon"></span>
-                        <select name="searchengine" class="listmod" id="searchengine-select"></select>
+                    <label>
+                        <span class="section-label">Search Engine</span>
+                        <span class="field-shell field-route">
+                            <span class="field-icon search-icon"></span>
+                            <select name="searchengine" class="listmod" id="searchengine-select" aria-label="Search engine"></select>
+                        </span>
                     </label>
-                    <div class="arrow-bridge">
-                        <svg width="36" height="36" viewBox="0 0 54 36" fill="none" xmlns="http://www.w3.org/2000/svg">
-                            <path id="arrow-bottom" d="M30.6 24.6L37.2 18L30.6 11.4C29.8 10.6 29.8 9.4 30.6 8.6C31.4 7.8 32.6 7.8 33.4 8.6L41.4 16.6C41.8 17 42 17.5 42 18C42 18.5 41.8 19 41.4 19.4L33.4 27.4C32.6 28.2 31.4 28.2 30.6 27.4C29.8 26.6 29.8 25.4 30.6 24.6Z"></path>
-                            <path id="arrow-top" d="M19.6 27.4C18.8 26.6 18.8 25.4 19.6 24.6L26.2 18L19.6 11.4C18.8 10.6 18.8 9.4 19.6 8.6C20.4 7.8 21.6 7.8 22.4 8.6L30.4 16.6C30.8 17 31 17.5 31 18C31 18.5 30.8 19 30.4 19.4L22.4 27.4C21.6 28.2 20.4 28.2 19.6 27.4Z"></path>
+                    <span class="arrow-bridge" aria-hidden="true">
+                        <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                            <path d="M3 4.5 7.5 9 3 13.5" />
+                            <path d="M10.5 4.5 15 9 10.5 13.5" />
                         </svg>
-                    </div>
-                    <label class="field-shell field-route">
-                        <select name="list" class="list" id="list-tab1">
-                            <option value="0" class="listmixmod">Dork List</option>
-                        </select>
+                    </span>
+                    <label>
+                        <span class="section-label">Dork List</span>
+                        <span class="field-shell field-route">
+                            <select name="list" class="list" id="list-tab1" aria-label="Dork list">
+                                <option value="0" class="listmixmod">Choose a list</option>
+                            </select>
+                        </span>
                     </label>
                 </div>
                 <div class="line run-row">
                     <label class="save-pill">
-                        <input type="checkbox" id="tarsav" name="savetarget" />
-                        <span>Save</span>
+                        <input type="checkbox" role="switch" id="tarsav" name="savetarget" aria-describedby="saveHelp" />
+                        <span>Keep choices</span>
                     </label>
-                    <button type="button" id="save-info-icon" class="info-icon save-info-icon" title="Save the current mode, target, search engine, and dork list for next time." aria-label="Save option help">?</button>
-                    <button id="go">
-                        <span class="play-icon"></span>
-                        <span>Open <span id="nbr">0</span> tabs with dorks</span>
+                    <button type="button" id="save-info-icon" class="info-icon" popovertarget="saveHelp" aria-label="What will be remembered?">i</button>
+                    <div class="quick-help" id="saveHelp" popover>
+                        Keep the mode, target, engine and list for the next time you open FastDork.
+                    </div>
+                    <button id="go" aria-haspopup="dialog" aria-controls="dorkOptionsModal">
+                        <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <rect x="6" y="6" width="12" height="12" rx="2.3" />
+                            <path d="M2 12V4.5A2.5 2.5 0 0 1 4.5 2H12M6 9.5h12" />
+                        </svg>
+                        <span>Open <span id="nbr" hidden>0</span> <span id="tabUnit">tabs</span></span>
                     </button>
                     <button id="limit">Too many tabs (20 tabs max)</button>
                 </div>
-                <div class="run-status" id="run-status">
-                    <span class="status-dot status-dot-missing" id="run-status-dot"></span>
-                    <span id="run-status-state">Missing</span>
+                <div class="run-status" id="run-status" role="status" aria-live="polite" aria-atomic="true">
+                    <span class="status-dot" id="run-status-dot" aria-hidden="true"></span>
+                    <span id="run-status-state"></span>
                     <span class="status-separator">·</span>
-                    <span id="run-status-detail">Choose target, engine, and dork list</span>
+                    <span id="run-status-detail">Choose a target, engine and list</span>
                 </div>
-                <div id="dorkOptionsModal" class="modal-overlay">
-                    <div class="modal-content">
-                        <!-- <h4 id="modalTitle">Dork Execution Options</h4> -->
-                        <div class="modal-error"></div>
+                <p class="import-interruption" role="status" hidden></p>
 
-                        <div class="modal-option">
-                            <label for="delaySelect">Delay between tabs/pages (ms):</label>
-                            <select id="delaySelect">
-                                <option value="0">0 ms (None)</option>
-                                <option value="250">250 ms</option>
-                                <option value="500" selected>500 ms</option>
-                                <option value="1000">1000 ms (1s)</option>
-                                <option value="2000">2000 ms (2s)</option>
-                                <option value="3000">3000 ms (3s)</option>
-                                <option value="4000">4000 ms (4s)</option>
-                                <option value="5000">5000 ms (5s)</option>
-                            </select>
-                        </div>
-
-                        <div class="modal-option">
-                            <label for="autoImportCheckbox">
-                                <input type="checkbox" id="autoImportCheckbox"> Auto-Import Results?
-                            </label>
-                           <!-- <span class="info-icon" title="If checked, automatically attempts to extract data from each opened tab using configured site selectors after the delay. Requires a Result List to be selected below.">?</span> -->
-                        </div>
-
-                        <div class="modal-option" id="autoImportListRow">
-                            <!-- <label for="autoImportResultList">Save Imports to:</label> -->
-                            <select id="autoImportResultList" class="list">
-                                <option value="0">Select Result List...</option>
-                            </select>
-                        </div>
-
-                        <div id="dorkOptionsButtons" class="modal-button-group">
-                           <button id="dorkOptionsProceed" class="xs confirm">Proceed</button>
-                           <button id="dorkOptionsCancel" class="xs standard">Cancel</button>
-                        </div>
-                    </div>
-                </div>
             </div>
-            <div class="tabcontent">
-                <div class="sucessCheck"></div>
+            <div id="fastdork-panel-1" class="tabcontent" role="tabpanel" aria-labelledby="fastdork-tab-1">
+                <div class="sucessCheck" role="status" aria-atomic="true"></div>
                 <div class="line editor-top-row">
                     <label class="field-shell field-editor-list">
-                        <select name="scan" class="list" id="list-tab2">
-                            <option value="0">Select list</option>
+                        <span id="editor-list-type" hidden></span>
+                        <select name="scan" class="list" id="list-tab2" aria-label="List to edit" aria-describedby="editor-list-type">
+                            <button type="button"><selectedcontent id="editor-list-name"></selectedcontent></button>
+                            <option value="0" disabled selected>Choose a list</option>
                         </select>
                     </label>
                     <div class="import-button-container">
@@ -134,21 +118,39 @@
                         <button id="stopImportBtn" class="btn-import">Stop Import</button>
                     </div>
                 </div>
-                <div class="msg-error" hidden>Error message placeholder</div>
+                <p class="import-interruption" role="status" hidden></p>
+                <p id="draftWarning" role="alert" hidden></p>
                 <div class="editor-card">
-                    <div class="editor-meta">
-                        <span id="payload-editor-label">Payload</span>
-                        <div id="nbrpayload">
-                            <div id="nbr2">0</div>
-                            <span id="payload-line-label">Lines</span>
-                            <span id="payload-updated-separator" class="editor-meta-separator" hidden>|</span>
-                            <span id="payload-updated-at" hidden></span>
+                    <div class="editor-meta" id="nbrpayload">
+                        <span id="editor-line-count"><span id="nbr2">0</span> <span id="payload-line-label">Lines</span></span>
+                        <span id="editor-import-status" role="status" aria-atomic="true"></span>
+                        <span id="payload-updated-at" hidden></span>
+                        <span id="editor-draft-status" role="status" hidden></span>
+                        <button type="button" class="tab-link" id="discardDraft" hidden>Discard</button>
+                        <div class="editor-tools" role="group" aria-label="Editor tools">
+                            <button id="editor-undo" type="button" aria-label="Undo" disabled>
+                                <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 3 2 8l5 5M3 8h9a5 5 0 0 1 0 10H9"/></svg>
+                            </button>
+                            <button id="editor-redo" type="button" aria-label="Redo" disabled>
+                                <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m13 3 5 5-5 5m4-5H8a5 5 0 0 0 0 10h3"/></svg>
+                            </button>
+                            <select id="editor-font-size" aria-label="Editor text size">
+                                <option value="12">12 px</option>
+                                <option value="14">14 px</option>
+                                <option value="16">16 px</option>
+                            </select>
+                            <button id="expand-payload-icon" type="button" aria-label="Expand editor" aria-controls="payload-input" aria-pressed="false">
+                                <svg viewBox="0 0 20 20" aria-hidden="true">
+                                    <path class="editor-grow" d="M7 3H3v4m10-4h4v4M3 13v4h4m10-4v4h-4"/>
+                                    <path class="editor-shrink" d="M3 7h4V3m10 4h-4V3M7 17v-4H3m14 0h-4v4"/>
+                                </svg>
+                            </button>
                         </div>
                     </div>
                     <div class="payload-line-number-viewport" aria-hidden="true">
                         <div id="payload-line-numbers" class="payload-line-numbers"></div>
                     </div>
-                    <textarea name="payloadinput" id="payload-input" spellcheck="false"></textarea>
+                    <textarea name="payloadinput" id="payload-input" spellcheck="false" aria-label="List contents" aria-describedby="editor-list-type editor-line-count"></textarea>
                 </div>
                 <div class="editor-toolbar">
                     <button class="adapt" id="clear" title="Clean textarea">Clear</button>
@@ -158,74 +160,117 @@
                     <button id="save" class="xs" title="Save selected list and remove duplicates">Save list</button>
                 </div>
             </div>
-            <div class="tabcontent">
+            <div id="fastdork-panel-2" class="tabcontent" role="tabpanel" aria-labelledby="fastdork-tab-2">
                 <div class="info" id="info" hidden></div>
-                <div class="sucessCheck"></div>
+                <div class="sucessCheck" role="status" aria-atomic="true"></div>
                 <div id="initialSettingsView" class="settings-section settings-home">
                     <div class="settings-meta settings-hero">
                         <div class="settings-brand">
-                            <span class="settings-mark">FD</span>
-                            <span class="settings-version-label">FastDork v<span id="settings-version">0.21</span></span>
+                            <img src="img/icon.png" width="26" height="26" alt="" />
+                            <strong>FastDork</strong>
+                            <span class="settings-version-label">v<span id="settings-version">1.0.0</span></span>
                         </div>
-                        <div class="settings-links">
-                            <a id="settings-github-link" class="tab-link" title="Go to GitHub Repository">GitHub</a>
-                            <a id="settings-exploitdb-link" class="tab-link" title="Go to Exploit-DB GHDB">Exploit-DB</a>
+                        <button type="button" id="settingsMoreButton" popovertarget="settingsMoreMenu" aria-label="More settings" title="More settings">⋯</button>
+                        <div id="settingsMoreMenu" class="settings-popover" popover role="group" aria-label="More settings">
+                            <button type="button" id="appearance-button" popovertarget="appearance-menu" autofocus>Appearance</button>
+                            <hr />
+                            <button type="button" id="settings-github-link" class="tab-link github-link" title="Go to GitHub Repository">GitHub</button>
+                            <button type="button" id="settings-exploitdb-link" class="tab-link db-link" title="Go to Exploit-DB GHDB">Exploit-DB</button>
+                            <hr />
+                            <button type="button" id="settings-reset-button" class="settings-reset-button xs">Reset All Data</button>
+                        </div>
+                        <div id="appearance-menu" class="settings-popover" popover>
+                            <fieldset>
+                                <legend id="appearance-title">Appearance</legend>
+                                <label><input id="theme-light" type="radio" name="theme" value="light"><span>Light</span></label>
+                                <label><input id="theme-switch" type="radio" name="theme" value="dark"><span>Dark</span></label>
+                                <label><input id="theme-system" type="radio" name="theme" value="system"><span>System</span></label>
+                            </fieldset>
+                            <label for="language" id="language-label">Language</label>
+                            <select class="listmod" id="language"><option value="en" lang="en">English</option><option value="fr" lang="fr">Français</option></select>
+                            <p id="language-status" role="status" hidden></p>
+                            <button id="appearance-done" type="button">Done</button>
                         </div>
                     </div>
                     <div class="settings-actions">
                         <button id="btnGoToListSettings" class="settings-toggle-button xs">Manage Lists</button>
-                        <button id="btnGoToSiteSettings" class="settings-toggle-button xs">Configure Sites</button>
+                        <button id="btnGoToSiteSettings" class="settings-toggle-button xs">Manage Sites</button>
                     </div>
-                    <div class="settings-sidepanel-card" title="Side panel stays visible during imports.">
+                    <div class="settings-sidepanel-card" title="If the panel is unavailable, the list editor opens in a tab.">
                         <div class="settings-sidepanel-copy">
                             <span class="settings-sidepanel-title">Keep FastDork Open</span>
-                            <span class="settings-sidepanel-description">Side panel stays visible during imports.</span>
+                            <span class="settings-sidepanel-description">Use the side panel or <a href="FastDork.html" target="_blank" rel="noopener">open the editor in a tab</a>.</span>
                         </div>
                         <label class="sidepanel-switch" for="sidePanelToggle">
                             <input type="checkbox" id="sidePanelToggle" role="switch" aria-label="Keep FastDork open in side panel" />
                             <span class="sidepanel-slider" aria-hidden="true"></span>
                         </label>
                     </div>
-                    <button id="settings-reset-button" class="settings-reset-button xs">Reset All Data</button>
+                    <div class="settings-data" role="group" aria-labelledby="dataHeading">
+                        <div class="settings-sidepanel-copy">
+                            <span class="settings-sidepanel-title" id="dataHeading">Data</span>
+                            <span class="settings-sidepanel-description">Local JSON files</span>
+                        </div>
+                        <div class="settings-data-actions">
+                            <button type="button" id="restoreDataButton" class="settings-backup-button xs">Import</button>
+                            <button type="button" id="exportMenuButton" class="settings-backup-button xs" popovertarget="exportMenu">Export</button>
+                        </div>
+                        <div id="exportMenu" class="settings-popover" popover>
+                            <fieldset id="backupMode" aria-describedby="backupHint">
+                                <legend>Export data</legend>
+                                <label><input id="backupListsOnly" type="radio" name="backupMode" value="lists" autocomplete="off" checked autofocus /> Lists only</label>
+                                <label><input id="backupFull" type="radio" name="backupMode" value="full" autocomplete="off" /> Full backup</label>
+                            </fieldset>
+                            <p id="backupHint" aria-live="polite">List names and contents may be sensitive.</p>
+                            <button type="button" id="backupDataButton" class="settings-backup-button xs" aria-describedby="backupHint">Export lists</button>
+                        </div>
+                    </div>
+                    <p id="backupDataStatus" role="status" aria-live="polite" hidden></p>
                 </div>
                 <div id="listSettingsContainer" class="settings-section settings-section-list">
-                    <div class="settings-panel-title">Manage Lists</div>
-                    <div class="add-list-grid add-list-create-row">
-
-                        <div class="add-list-col-1">
-                            <label for="listname">Add list</label>
+                    <div id="library-view">
+                        <div class="settings-panel-title">
+                            <button type="button" class="back-settings" aria-label="Back to settings"></button>
+                            <span id="library-title">Manage Lists</span>
+                            <button type="button" id="new-list">New</button>
                         </div>
-                        <div class="add-list-col-2">
-                            <input id="listname" class="btw" type="text" spellcheck="false" placeholder="List name" maxlength="7" />
-                            <div class="result-checkbox-line" title="Check if this list is for storing import results">
-                                <input type="checkbox" id="isResultList" />
-                                <label for="isResultList">Result list</label>
-                                <span id="category-info-icon" class="info-icon" title="Explain list types">?</span>
+                        <ul id="library-rows" aria-labelledby="library-title"></ul>
+                        <div id="library-menu" class="settings-popover" popover role="group">
+                            <button id="rename-list" type="button">Rename</button>
+                            <button id="duplicate-list" type="button">Duplicate</button>
+                            <button id="deletelist" type="button">Delete</button>
+                        </div>
+                    </div>
+                    <form id="library-form" hidden>
+                        <div class="settings-panel-title">
+                            <button type="button" id="library-back" aria-label="Back to lists">‹</button>
+                            <span id="library-action-title">New list</span>
+                        </div>
+                        <p id="library-source" hidden></p>
+                        <div class="add-list-grid list-type-row">
+                            <span id="typeLabel">List type</span>
+                            <div class="type-options" role="radiogroup" aria-labelledby="typeLabel">
+                                <label class="dork-type"><input type="radio" name="listType" id="isDorkList" checked> Dork</label>
+                                <label class="result-type"><input type="radio" name="listType" id="isResultList"> Result</label>
+                                <button type="button" id="category-info-icon" class="info-icon" popovertarget="categoryHelp" aria-label="Explain list types">i</button>
+                                <div class="quick-help" id="categoryHelp" popover>
+                                    <div><b class="dork-type">Dork</b>Search queries or targets</div>
+                                    <div><b class="result-type">Result</b>Imported or saved results</div>
+                                </div>
                             </div>
                         </div>
-                        <div class="add-list-col-3">
-                            <button id="createlist" class="xs">Create</button>
+                        <div class="add-list-grid add-list-create-row">
+                            <label for="listname">Name</label>
+                            <input id="listname" class="btw" type="text" spellcheck="false" placeholder="List name" maxlength="15" aria-describedby="nameHint" />
+                            <button id="createlist" type="submit" class="xs">Create</button>
+                            <small id="nameHint">Up to 15 letters, numbers or hyphens</small>
                         </div>
-                    </div>
-                    <div class="add-list-grid">
-                        <div class="add-list-col-1">
-                            <label for="listdel">Delete list</label>
-                        </div>
-                        <div class="add-list-col-2">
-                            <select class="list" id="listdel">
-                                <option value="0">Select list</option>
-                            </select>
-                        </div>
-                        <div class="add-list-col-3">
-                            <button id="deletelist" class="xs">Delete</button>
-                        </div>
-                    </div>
-
-
+                    </form>
                 </div>
                 <div id="siteSettingsContainer" class="settings-section">
                     <div id="siteConfigHeader" class="site-config-header">
-                        <span>Custom Site Configurations:</span>
+                        <button type="button" class="back-settings" aria-label="Back to settings"></button>
+                        <span>Manage Sites</span>
                         <button id="btnAddSiteConfig" class="xs">Add New</button>
                     </div>
 
@@ -237,51 +282,65 @@
 
             </div>
         </div>
-        <div id="siteConfigModal">
-            <div class="modal-content site-config-modal-content">
-                <h3 id="modalTitle">Configuration</h3>
-                <p class="modal-error"></p>
-                <form id="siteConfigForm" onsubmit="return false;">
-                    <input type="hidden" id="siteConfigHiddenDomain" />
-                    <label for="siteDomainInput">Domain:</label>
-                    <input type="text" id="siteDomainInput" placeholder="example.com" required />
-                    <label for="siteBaseUrlInput">Base Search URL:</label>
-                    <span class="field-hint">(e.g., https://www.google.com/search?q=)</span>
-                    <input type="url" id="siteBaseUrlInput" placeholder="https://..." />
-                    <label for="siteLinkSelectorInput">Link Selector(s):</label>
-                    <span class="field-hint">(CSS Selector(s), comma-separated)</span>
-                    <textarea id="siteLinkSelectorInput" placeholder=".result a, #links > a" required rows="2"></textarea>
-                    <label for="siteNextPageSelectorInput">Next Page Selector(s):</label>
-                    <span class="field-hint">(Optional, comma-separated)</span>
-                    <input type="text" id="siteNextPageSelectorInput" placeholder="a.next, #pagination .next" />
-                    <label for="siteDataTypeInput">Data Type:</label>
-                    <select id="siteDataTypeInput">
-                        <option value="href">Link (href)</option>
-                        <option value="innerText">Text (innerText)</option>
-                    </select>
-                    <label for="siteDefaultParamsInput">Default URL Parameters:</label>
-                    <span class="field-hint">(Optional, e.g., &filter=0 for Google or &type=Code for GitHub)</span>
-                    <input type="text" id="siteDefaultParamsInput" placeholder="&param=value" />
-                    <div class="site-use-search-row">
-                        <input type="checkbox" id="siteUseInSearchEngine" />
-                        <label for="siteUseInSearchEngine">Use in the first tab in the Search Engine Select?</label>
+        <div id="dorkOptionsModal" class="modal-overlay" aria-hidden="true">
+            <div class="modal-content" role="dialog" aria-modal="true" aria-labelledby="tabSettingsTitle" aria-describedby="tabSummary" tabindex="-1">
+                <header class="dialog-header">
+                    <div class="tab-symbol-box" aria-hidden="true">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                            <rect x="3" y="6" width="18" height="15" rx="2.5"/>
+                            <path d="M3 11h18M7 3h10"/>
+                        </svg>
                     </div>
-                    <p class="site-use-note">When checked, this engine will be automatically used in the first Search Engine tab during tab opening.</p>
-                </form>
-                <div class="site-config-actions">
-                    <button id="btnSaveSiteConfig" class="xs">Save</button>
-                    <button id="btnCancelSiteConfig" type="button" class="xs">Cancel</button>
-                    <button id="btnDeleteSiteConfigModal" type="button" class="xs">Delete/Reset</button>
+                    <div class="dialog-title">
+                        <h2 id="tabSettingsTitle">Tab settings</h2>
+                        <p id="tabSummary"><strong id="reviewCount"></strong><bdi id="reviewTarget" dir="auto"></bdi></p>
+                    </div>
+                    <button id="closeTabSettings" class="dialog-close" type="button" aria-label="Close tab settings">
+                        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+                            <path d="M5 5l10 10M5 15L15 5"/>
+                        </svg>
+                    </button>
+                </header>
+                <div class="modal-error" role="alert" aria-live="assertive"></div>
+                <div class="dialog-fields">
+                    <label for="delaySelect">Tab and page delay</label>
+                    <select id="delaySelect">
+                        <option value="0">None</option>
+                        <option value="250">250 ms</option>
+                        <option value="500" selected>500 ms</option>
+                        <option value="1000">1 s</option>
+                        <option value="2000">2 s</option>
+                        <option value="3000">3 s</option>
+                        <option value="4000">4 s</option>
+                        <option value="5000">5 s</option>
+                    </select>
+                    <label class="import-choice" for="autoImportCheckbox">
+                        Auto-import results
+                        <input type="checkbox" id="autoImportCheckbox" aria-controls="autoImportListRow">
+                    </label>
+                    <div id="autoImportListRow">
+                        <label for="autoImportResultList">Save imports to</label>
+                        <select id="autoImportResultList" class="list">
+                            <option value="0">Select Result List...</option>
+                        </select>
+                    </div>
+                </div>
+                <div id="dorkOptionsButtons" class="modal-button-group">
+                    <button type="button" id="dorkOptionsCancel" class="xs standard">Cancel</button>
+                    <button type="button" id="dorkOptionsProceed" class="xs confirm">Confirm</button>
                 </div>
             </div>
         </div>
-        <div id="settingsModal" class="modal-overlay">
-            <div class="modal-content">
+        <div id="settingsModal" class="modal-overlay" aria-hidden="true">
+            <div class="modal-content" role="dialog" aria-modal="true" aria-labelledby="modalMessage" tabindex="-1">
                 <p id="modalMessage"></p>
                 <div id="settingsModalButtons" class="modal-button-group"></div>
             </div>
         </div>
+<script src="Script/library.js"></script>
+<script src="Script/editor.js"></script>
 <script src="Script/FastDork.js"></script>
+<script src="Script/list-backup.js"></script>
 </body>
 
 </html>

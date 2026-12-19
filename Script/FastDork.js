@@ -19,10 +19,24 @@ const MANUAL_IMPORT_JUST_FINISHED_KEY = "manualImportJustFinished";
 const LAST_MANUAL_IMPORT_LIST_KEY = "lastManualImportListKey";
 const LAST_IMPORT_ACTIVITY_KEY = "lastImportActivity";
 
+function applyFastDorkViewContext() {
+  let isPopup = false;
+  try {
+    isPopup = globalThis.chrome?.extension?.getViews?.({ type: "popup" })
+      ?.includes(window) === true;
+  } catch (error) {
+    console.warn("Could not determine the extension view type:", error);
+  }
+  document.documentElement.classList.toggle("fastdork-popup", isPopup);
+}
+applyFastDorkViewContext();
+
 // --- Single Top-Level DOMContentLoaded Listener ---
 document.addEventListener("DOMContentLoaded", async function () {
   console.log("--- FastDork.js: DOMContentLoaded START ---");
 
+  const labelForUI = globalThis.fdLabel ?? (value => value);
+  const french = document.documentElement.lang === "fr";
   // --- UI Element References (Defined early) ---
   const UI = {
     // General UI & Tab 1 ('FastDork')
@@ -41,11 +55,14 @@ document.addEventListener("DOMContentLoaded", async function () {
     listTab2: document.getElementById("list-tab2"),
     nbrTab2: document.getElementById("nbr2"),
     payloadInput: document.getElementById("payload-input"),
-    payloadEditorLabel: document.getElementById("payload-editor-label"),
+    editorListType: document.getElementById("editor-list-type"),
+    editorListName: document.getElementById("editor-list-name"),
     payloadLineLabel: document.getElementById("payload-line-label"),
     payloadLineNumbers: document.getElementById("payload-line-numbers"),
-    payloadUpdatedSeparator: document.getElementById("payload-updated-separator"),
     payloadUpdatedAt: document.getElementById("payload-updated-at"),
+    editorImportStatus: document.getElementById("editor-import-status"),
+    editorDraftStatus: document.getElementById("editor-draft-status"),
+    discardDraft: document.getElementById("discardDraft"),
     importBtn: document.getElementById("import"),
     expandPayloadIcon: document.getElementById("expand-payload-icon"),
     // Tab 3 ('Settings')
@@ -62,9 +79,9 @@ document.addEventListener("DOMContentLoaded", async function () {
     siteSettingsContainer: document.getElementById("siteSettingsContainer"),
     listNameInput: document.getElementById("listname"),
     createListBtn: document.getElementById("createlist"),
-    listDelDropdown: document.getElementById("listdel"),
-    deleteListBtn: document.getElementById("deletelist"),
-    isResultListCheckbox: document.getElementById("isResultList"),
+    library: null,
+    isDorkList: document.getElementById("isDorkList"),
+    isResultList: document.getElementById("isResultList"),
     siteSettingsListContainer: document.getElementById("siteSettingsList"),
     siteConfigHeader: document.getElementById("siteConfigHeader"),
     allListDropdowns: document.querySelectorAll(".list"),
@@ -87,6 +104,19 @@ document.addEventListener("DOMContentLoaded", async function () {
   let isStartingDorkExecution = false;
   let importButtonClickListener = null;
   let autoImportStopClickListener = null;
+  let viewRevision = null;
+  let replacingData = false;
+  let draftPrefix = null;
+  let engineLoadId = 0;
+  let editorListKey = null;
+  let editorLoadId = 0;
+  let editorRevision = 0;
+  let isEditorLoading = false;
+  let isEditorSaving = false;
+  const editorDrafts = new Map();
+  const modalStack = [];
+  const modalInertState = new Map();
+  let modalListenersInstalled = false;
 
   const CONSTANTS = {
     TAB_LIMIT: 20,
@@ -117,29 +147,14 @@ document.addEventListener("DOMContentLoaded", async function () {
       });
     });
   }
-  function setStorageData(items) {
-    return new Promise((resolve, reject) => {
-      chrome.storage.local.set(items, () => {
-        if (chrome.runtime.lastError) {
-          return reject(chrome.runtime.lastError);
-        }
-        resolve();
-      });
+  async function updateViewData(change) {
+    if (replacingData) return;
+    const result = await chrome.runtime.sendMessage({
+      action: "updateViewData", expectedResetRevision: viewRevision, ...change,
     });
-  }
-  function removeStorageData(keys) {
-    return new Promise((resolve, reject) => {
-      chrome.storage.local.remove(keys, () => {
-        if (chrome.runtime.lastError) {
-          console.error(
-            `Error removing storage keys: ${keys}`,
-            chrome.runtime.lastError
-          );
-          return reject(chrome.runtime.lastError);
-        }
-        resolve();
-      });
-    });
+    if (!result?.success && result?.code !== "STALE_VIEW") {
+      throw new Error(result?.error || "Could not save your settings.");
+    }
   }
 
   function getListUpdatedAtStorageKey(listKey) {
@@ -147,32 +162,25 @@ document.addEventListener("DOMContentLoaded", async function () {
     return `${CONSTANTS.LIST_UPDATED_AT_PREFIX}${listKey}`;
   }
 
-  function formatListUpdatedAt(value) {
-    if (!value) return "";
-    const date = new Date(value);
-    if (Number.isNaN(date.getTime())) return "";
+  async function sendListRequest(action, listKey, details = {}) {
+    const result = await chrome.runtime.sendMessage({ action, listKey, ...details });
+    if (!result?.success) {
+      const error = new Error(result?.error || "The list request did not complete.");
+      error.code = result?.code;
+      throw error;
+    }
+    return result;
+  }
 
-    const formatted = new Intl.DateTimeFormat(undefined, {
-      day: "2-digit",
-      month: "2-digit",
-      year: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-      hour12: false,
-    })
-      .format(date)
-      .replace(",", "");
-    return `Updated ${formatted}`;
+  function formatListUpdatedAt(value) {
+    return UI.editorTools?.displayTime(value) || "";
   }
 
   function setPayloadUpdatedAtText(text) {
     if (!UI.payloadUpdatedAt) return;
-    const hasText = Boolean(text);
+    if (!text) UI.editorTools?.displayTime(null);
     UI.payloadUpdatedAt.textContent = text || "";
-    UI.payloadUpdatedAt.hidden = !hasText;
-    if (UI.payloadUpdatedSeparator) {
-      UI.payloadUpdatedSeparator.hidden = !hasText;
-    }
+    updateEditorDraftStatus();
   }
 
   async function updatePayloadUpdatedAt(listKey = UI.listTab2?.value) {
@@ -185,10 +193,11 @@ document.addEventListener("DOMContentLoaded", async function () {
 
     try {
       const data = await getStorageData(updatedAtKey);
+      if (UI.listTab2?.value !== listKey || editorListKey !== listKey) return;
       setPayloadUpdatedAtText(formatListUpdatedAt(data[updatedAtKey]));
     } catch (error) {
       console.warn("Could not load list updated timestamp:", error);
-      setPayloadUpdatedAtText("");
+      if (UI.listTab2?.value === listKey) setPayloadUpdatedAtText("");
     }
   }
 
@@ -212,81 +221,150 @@ document.addEventListener("DOMContentLoaded", async function () {
       .localeCompare(String(b?.key || "").toLowerCase());
   }
 
-  function createFeedbackAnimationHTML(type = "success") {
-    const normalizedType = type === "error" ? "error" : "success";
-    const iconMarkup =
-      normalizedType === "error"
-        ? `<path class="feedback-svg-line feedback-svg-line-one" d="M25 25L47 47"></path>
-                   <path class="feedback-svg-line feedback-svg-line-two" d="M47 25L25 47"></path>`
-        : `<path class="feedback-svg-mark" d="M21 37.5L31.5 48L52 25.5"></path>`;
-
-    return `<div class="success-checkmark feedback-${normalizedType}" hidden style="display: none;">
-           <div class="check-icon" style="display: none;">
-               <svg class="check-svg" viewBox="0 0 72 72" aria-hidden="true" focusable="false">
-                   <circle class="feedback-svg-circle" cx="36" cy="36" r="31"></circle>
-                   ${iconMarkup}
-               </svg>
-           </div>
-           <p id="msgsuccess"></p>
-        </div>`;
-  }
-  function showFeedbackAnimation({
-    text = "",
-    type = "success",
-    containerSelector = ".sucessCheck",
-  } = {}) {
-    const activeTabContent = document.querySelector(".tabcontent.tab-active");
-    if (!activeTabContent) {
-      console.warn("[showFeedbackAnimation] No active tab content found.");
-      return;
-    }
-
-    let container = activeTabContent.querySelector(containerSelector);
-    if (!container) {
-      // Fallback to searching the whole body? Less ideal.
-      // container = document.body.querySelector(containerSelector);
-      // if (!container) {
-      console.error(
-        `[showFeedbackAnimation] Container ('${containerSelector}') not found within active tab.`
-      );
-      return;
-      // }
-    }
-    container.innerHTML = createFeedbackAnimationHTML(type);
-    container.style.display = "flex";
-    const checkmark = container.querySelector(".success-checkmark");
-    const icon = container.querySelector(".check-icon");
-    const msg = container.querySelector("#msgsuccess");
-    if (msg) msg.textContent = text;
-    if (checkmark) checkmark.style.display = "flex";
-    if (icon) icon.style.display = "none";
-    setTimeout(() => {
-      if (icon) icon.style.display = "flex";
-    }, 50);
-    setTimeout(() => {
-      if (msg) msg.textContent = "";
-    }, 1500);
-    setTimeout(() => {
-      container.style.display = "none";
-      container.innerHTML = "";
-    }, 1800);
+  const feedbackTimers = new WeakMap();
+  function showFeedbackAnimation({ text = "", type = "success", containerSelector = ".sucessCheck" } = {}) {
+    const status = document.querySelector(".tabcontent.tab-active")?.querySelector(containerSelector);
+    if (!status) return;
+    clearTimeout(feedbackTimers.get(status));
+    status.classList.toggle("list-feedback", UI.listSettingsContainer?.getClientRects().length > 0 &&
+      UI.listSettingsContainer.closest(".tab-active") !== null);
+    status.dataset.kind = type;
+    status.textContent = labelForUI(text);
+    // Keep warnings and errors visible longer so there's time to read the next step.
+    const duration = type === "error" || type === "warning" ? 4500 : 2000;
+    feedbackTimers.set(status, setTimeout(() => {
+      status.textContent = "";
+      feedbackTimers.delete(status);
+    }, duration));
   }
   function showSuccessAnimation(text = "", containerSelector = ".sucessCheck") {
     showFeedbackAnimation({ text, type: "success", containerSelector });
   }
-  function showErrorAnimation(text = "", containerSelector = ".sucessCheck") {
-    showFeedbackAnimation({ text, type: "error", containerSelector });
+  function showErrorAnimation(text = "", severity = "error") {
+    showFeedbackAnimation({ text, type: severity });
   }
+  function getModalFocusTargets(modalElement) {
+    return Array.from(modalElement.querySelectorAll(
+      'button:not([disabled]), a[href], input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+    )).filter(isVisibleFocusTarget);
+  }
+
+  function isVisibleFocusTarget(element) {
+    return element?.isConnected && !element.disabled && !element.closest("[inert]") &&
+      element.getClientRects().length > 0 && getComputedStyle(element).visibility === "visible";
+  }
+
+  function focusModal(modalElement, preferredTarget = null) {
+    const dialog = modalElement.querySelector('[role="dialog"]') || modalElement;
+    const targets = getModalFocusTargets(modalElement);
+    const target = targets.includes(preferredTarget) ? preferredTarget : targets[0] || dialog;
+    if (target === dialog) dialog.tabIndex = -1;
+    target.focus({ preventScroll: true });
+  }
+
+  function updateModalBackground() {
+    modalInertState.forEach((wasInert, element) => { element.inert = wasInert; });
+    modalInertState.clear();
+    modalStack.forEach((entry, index) => { entry.element.style.zIndex = String(1000 + index); });
+    const activeModal = modalStack.at(-1)?.element;
+    if (!activeModal) return;
+    const setInert = (element, value) => {
+      if (!modalInertState.has(element)) modalInertState.set(element, element.inert);
+      element.inert = value;
+    };
+    let branch = activeModal;
+    while (branch?.parentElement) {
+      setInert(branch, false);
+      const parent = branch.parentElement;
+      Array.from(parent.children).forEach((sibling) => {
+        if (sibling !== branch) setInert(sibling, true);
+      });
+      if (parent === document.body) break;
+      branch = parent;
+    }
+  }
+
+  function handleModalKeydown(event) {
+    const modalElement = modalStack.at(-1)?.element;
+    if (!modalElement) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      hideModal(modalElement);
+      return;
+    }
+    if (event.key !== "Tab") return;
+    const targets = getModalFocusTargets(modalElement);
+    const first = targets[0];
+    const last = targets.at(-1);
+    if (!first) {
+      event.preventDefault();
+      focusModal(modalElement);
+    } else if (
+      !targets.includes(document.activeElement) ||
+      (!event.shiftKey && document.activeElement === last) ||
+      (event.shiftKey && document.activeElement === first)
+    ) {
+      event.preventDefault();
+      (event.shiftKey ? last : first).focus({ preventScroll: true });
+    }
+  }
+
+  function openModalDialog(modalElement, preferredTarget = null) {
+    if (!modalElement) return;
+    if (!modalListenersInstalled) {
+      document.addEventListener("keydown", handleModalKeydown, true);
+      document.addEventListener("focusin", (event) => {
+        const activeModal = modalStack.at(-1)?.element;
+        if (activeModal && !activeModal.contains(event.target)) focusModal(activeModal);
+      }, true);
+      modalListenersInstalled = true;
+    }
+    const existingIndex = modalStack.findIndex((entry) => entry.element === modalElement);
+    if (existingIndex === -1) {
+      modalStack.push({ element: modalElement, opener: document.activeElement });
+    } else if (existingIndex !== modalStack.length - 1) {
+      modalStack.push(...modalStack.splice(existingIndex, 1));
+    }
+    modalElement.style.display = "flex";
+    modalElement.setAttribute("aria-hidden", "false");
+    updateModalBackground();
+    if (!modalElement.contains(document.activeElement)) focusModal(modalElement, preferredTarget);
+  }
+
+  function closeModalDialog(modalElement) {
+    if (!modalElement) return;
+    const index = modalStack.findIndex((entry) => entry.element === modalElement);
+    const wasTopModal = index === modalStack.length - 1 && index !== -1;
+    const state = index === -1 ? null : modalStack.splice(index, 1)[0];
+    modalElement.style.display = "none";
+    modalElement.setAttribute("aria-hidden", "true");
+    updateModalBackground();
+    if (!wasTopModal) return;
+    const activeModal = modalStack.at(-1)?.element;
+    const opener = state?.opener;
+    if (isVisibleFocusTarget(opener) && (!activeModal || activeModal.contains(opener))) {
+      opener.focus({ preventScroll: true });
+      if (document.activeElement === opener) return;
+    }
+    if (activeModal) {
+      focusModal(activeModal);
+    } else {
+      document.querySelector('#icetab-container [aria-selected="true"]')?.focus();
+    }
+  }
+
   function hideModal(modalElement = UI.settingsModal) {
+    if (modalElement === UI.dorkOptionsModal) {
+      hideDorkOptionsModal();
+      return;
+    }
     if (modalElement) {
-      modalElement.style.display = "none";
+      closeModalDialog(modalElement);
       const messageEl =
         modalElement.querySelector("#modalMessage") || UI.modalMessage;
       const buttonsEl = modalElement.querySelector(".modal-button-group");
-      if (messageEl) {
-        messageEl.textContent = "";
-        messageEl.classList.remove("category-help-message");
-      }
+      if (messageEl) messageEl.textContent = "";
       if (buttonsEl) buttonsEl.replaceChildren();
     }
   }
@@ -296,7 +374,8 @@ document.addEventListener("DOMContentLoaded", async function () {
     modalElement = UI.settingsModal,
     messageElement = UI.modalMessage
   ) {
-    console.log("[showModal] Function called.");
+    const translate = globalThis.fdLabel ?? (value => value);
+    message = translate(message);
     if (!modalElement) {
       console.error(
         "[showModal] FATAL: modalElement passed to showModal is null or undefined!"
@@ -304,149 +383,29 @@ document.addEventListener("DOMContentLoaded", async function () {
       alert(message);
       return;
     }
-    const msgEl = modalElement.querySelector("#modalMessage") || messageElement;
-    console.log(
-      "[showModal] Attempting to find '.modal-button-group' within modalElement (ID: " +
-        modalElement.id +
-        ")"
-    );
-    const buttonsContainer = modalElement.querySelector(".modal-button-group");
-    if (!buttonsContainer) {
-      console.error(
-        "[showModal] FAILED to find '.modal-button-group' inside modalElement:",
-        modalElement
-      );
-    } else {
-      console.log(
-        "[showModal] Successfully found buttonsContainer:",
-        buttonsContainer
-      );
+    if (modalElement === UI.dorkOptionsModal) {
+      const errorElement = modalElement.querySelector(".modal-error");
+      if (errorElement) errorElement.textContent = message;
+      openModalDialog(modalElement);
+      return;
     }
-    if (!msgEl) console.error("[showModal] messageElement could not be found!");
-    if (!modalElement || !msgEl || !buttonsContainer) {
-      console.error(
-        "Modal elements (modal, message, or button container) not found after query!"
-      );
+    const msgEl = modalElement.querySelector("#modalMessage") || messageElement;
+    const actions = modalElement.querySelector(".modal-button-group");
+    if (!msgEl || !actions) {
       alert(message);
       return;
     }
-    msgEl.classList.remove("category-help-message");
     msgEl.textContent = message;
-    console.log("[showModal] Set modal message:", message);
-    buttonsContainer.replaceChildren();
-    console.log("[showModal] Cleared buttonsContainer.");
-    if (buttons.length === 0) {
-      console.log("[showModal] No buttons provided, adding default OK button.");
-      buttons.push({
-        text: "OK",
-        class: "standard",
-        onClick: () => hideModal(modalElement),
-      });
-    }
-    console.log(`[showModal] Processing ${buttons.length} button(s).`);
-    buttons.forEach((btnInfo, index) => {
-      console.log(
-        `[showModal] Creating button ${index + 1}/${buttons.length}: Text='${
-          btnInfo.text
-        }', Class='${btnInfo.class || "standard"}'`
-      );
+    if (!buttons.length) buttons = [{ text: "OK", onClick: () => hideModal(modalElement) }];
+    actions.replaceChildren(...buttons.map(({ text, class: style = "standard", onClick }) => {
       const button = document.createElement("button");
-      button.textContent = btnInfo.text;
-      button.className = `xs ${btnInfo.class || "standard"}`;
-      button.addEventListener(
-        "click",
-        () => {
-          if (btnInfo.onClick) {
-            console.log(`[showModal] Button '${btnInfo.text}' clicked.`);
-            btnInfo.onClick();
-          }
-        },
-        { once: true }
-      );
-      try {
-        buttonsContainer.appendChild(button);
-        console.log(
-          `[showModal] Appended button '${btnInfo.text}' to buttonsContainer.`
-        );
-      } catch (appendError) {
-        console.error(
-          `[showModal] Error appending button '${btnInfo.text}':`,
-          appendError
-        );
-      }
-    });
-    console.log("[showModal] Buttons rendered:", buttonsContainer.children.length);
-    console.log(
-      "[showModal] Finished processing buttons. Setting modal display to flex."
-    );
-    modalElement.style.display = "flex";
-  }
-  function showListCategoryHelpModal() {
-    const modalElement = UI.settingsModal;
-    const msgEl = modalElement?.querySelector("#modalMessage") || UI.modalMessage;
-    const buttonsContainer = modalElement?.querySelector(".modal-button-group");
-
-    if (!modalElement || !msgEl || !buttonsContainer) {
-      showModal(
-        "Dork: dorks, search queries, or targets used in Tab 1.\nResult: imported or saved results.",
-        [{ text: "Got it!", onClick: hideModal }]
-      );
-      return;
-    }
-
-    msgEl.replaceChildren();
-    msgEl.classList.add("category-help-message");
-
-    const title = document.createElement("span");
-    title.className = "category-help-title";
-    title.textContent = "List categories";
-    msgEl.appendChild(title);
-
-    [
-      {
-        label: "Dork",
-        text: "Dorks, search queries, or targets used in Tab 1.",
-      },
-      {
-        label: "Result",
-        text: "Imported or saved results.",
-      },
-    ].forEach((item) => {
-      const row = document.createElement("span");
-      row.className = "category-help-row";
-
-      const copy = document.createElement("span");
-      copy.className = "category-help-copy";
-
-      const label = document.createElement("span");
-      label.className = "category-help-label";
-      label.textContent = `${item.label}: `;
-
-      const text = document.createElement("span");
-      text.className = "category-help-text";
-      text.textContent = item.text;
-
-      copy.append(label, text);
-      row.appendChild(copy);
-      msgEl.appendChild(row);
-    });
-
-    buttonsContainer.replaceChildren();
-    const button = document.createElement("button");
-    button.textContent = "Got it!";
-    button.className = "xs standard";
-    button.addEventListener("click", () => hideModal(modalElement), {
-      once: true,
-    });
-    buttonsContainer.appendChild(button);
-    modalElement.style.display = "flex";
-  }
-
-  function showSaveOptionHelpModal() {
-    showModal(
-      "Save stores your current Tab 1 setup: mode, target, search engine, and dork list. FastDork will restore it next time you open the extension.",
-      [{ text: "Got it!", class: "standard", onClick: hideModal }]
-    );
+      button.type = "button";
+      button.textContent = translate(text);
+      button.className = "xs " + style;
+      button.addEventListener("click", () => onClick?.(), { once: true });
+      return button;
+    }));
+    openModalDialog(modalElement, actions.querySelector("button.standard"));
   }
   function getFieldErrorSurface(element) {
     if (!element) return null;
@@ -474,16 +433,29 @@ document.addEventListener("DOMContentLoaded", async function () {
 
   function showDorkOptionsModal() {
     if (UI.dorkOptionsModal) {
+      const errorElement = UI.dorkOptionsModal.querySelector(".modal-error");
+      if (errorElement) errorElement.textContent = "";
       if (UI.autoImportResultList) {
         setFieldError(UI.autoImportResultList, false);
       }
       validateDorkOptionsModal();
-      UI.dorkOptionsModal.style.display = "flex";
+      // Display the selection as plain text, including user-entered punctuation.
+      const count = UI.nbrCounter.textContent;
+      const selection = document.getElementById("reviewTarget");
+      document.getElementById("reviewCount").textContent = count + " " + labelForUI(count === "1" ? "tab" : "tabs");
+      selection.textContent = UI.targetTab1.value.trim();
+      selection.title = selection.textContent;
+      openModalDialog(UI.dorkOptionsModal);
     }
   }
   function hideDorkOptionsModal() {
     if (UI.dorkOptionsModal) {
-      UI.dorkOptionsModal.style.display = "none";
+      closeModalDialog(UI.dorkOptionsModal);
+      const selection = document.getElementById("reviewTarget");
+      selection.textContent = "";
+      selection.removeAttribute("title");
+      const errorElement = UI.dorkOptionsModal.querySelector(".modal-error");
+      if (errorElement) errorElement.textContent = "";
     }
   }
   function updateAutoImportListVisibility() {
@@ -492,8 +464,6 @@ document.addEventListener("DOMContentLoaded", async function () {
       UI.autoImportCheckbox &&
       UI.autoImportResultList
     ) {
-      UI.autoImportListRow.style.display = "block";
-
       if (
         UI.autoImportCheckbox.checked &&
         UI.autoImportResultList.value === "0"
@@ -509,6 +479,13 @@ document.addEventListener("DOMContentLoaded", async function () {
     const contentContainer = document.getElementById("icetab-content");
     if (!contentContainer) return;
     contentContainer.style.height = "";
+  }
+  function syncTabAccessibility() {
+    document.querySelectorAll("#icetab-container > .icetab").forEach((tab) => {
+      const selected = tab.classList.contains("current-tab");
+      tab.setAttribute("aria-selected", String(selected));
+      tab.tabIndex = selected ? 0 : -1;
+    });
   }
   function setupTabStructure() {
     const tabsContainer = document.getElementById("icetab-container");
@@ -538,6 +515,7 @@ document.addEventListener("DOMContentLoaded", async function () {
         if (tabContents[tabIndex]) {
           tabContents[tabIndex].classList.add("tab-active");
         }
+        syncTabAccessibility();
         syncActiveTabHeight();
         if (tabIndex === 0 && UI.listTab1) {
           updateDorkCounter(UI.listTab1.value);
@@ -547,6 +525,17 @@ document.addEventListener("DOMContentLoaded", async function () {
           resetSettingsTabView();
         }
       });
+      tab.addEventListener("keydown", (event) => {
+        let nextIndex;
+        if (event.key === "ArrowRight") nextIndex = (index + 1) % tabs.length;
+        else if (event.key === "ArrowLeft") nextIndex = (index + tabs.length - 1) % tabs.length;
+        else if (event.key === "Home") nextIndex = 0;
+        else if (event.key === "End") nextIndex = tabs.length - 1;
+        else return;
+        event.preventDefault();
+        tabs[nextIndex].click();
+        tabs[nextIndex].focus();
+      });
     });
     if (!tabsContainer.querySelector(".current-tab") && tabs.length > 0) {
       tabs[0]?.classList.add("current-tab");
@@ -555,51 +544,77 @@ document.addEventListener("DOMContentLoaded", async function () {
     if (tabs[0]?.classList.contains("current-tab") && UI.listTab1) {
       updateDorkCounter(UI.listTab1.value);
     }
+    syncTabAccessibility();
     syncActiveTabHeight();
   }
   function createDefaultOption(text = "Select...", value = "0") {
     const option = document.createElement("option");
     option.value = value;
-    option.textContent = text;
+    option.textContent = globalThis.fdLabel?.(text) ?? text;
     option.selected = true;
     option.disabled = true;
     return option;
   }
-  function populateDropdownWithOptions(
-    selectElement,
-    defaultText,
-    optionsArray
-  ) {
-    if (!selectElement) return;
-    console.log(
-      `[populateDropdownWithOptions] Populating ${selectElement.id}. Options received: ${optionsArray.length}`
-    );
-    console.log(
-      `[populateDropdownWithOptions] BEFORE clear ${selectElement.id}, options: ${selectElement.options.length}`
-    );
-    selectElement.replaceChildren();
-    selectElement.appendChild(createDefaultOption(defaultText));
-    console.log(
-      `[populateDropdownWithOptions] AFTER default ${selectElement.id}, options: ${selectElement.options.length}`
-    );
-    optionsArray.forEach((optData) => {
+  function appendListOptions(parent, options) {
+    for (const item of options) {
       const option = document.createElement("option");
-      option.value = optData.value;
-      option.textContent = optData.text;
-      if (optData.title) option.title = optData.title;
-      if (optData.className) option.className = optData.className;
-      selectElement.appendChild(option);
-    });
-    console.log(
-      `[populateDropdownWithOptions] AFTER adding ${optionsArray.length} options to ${selectElement.id}, total options: ${selectElement.options.length}`
-    );
+      option.value = item.value;
+      option.textContent = item.text;
+      if (item.title) option.title = item.title;
+      if (item.className) option.className = item.className;
+      parent.appendChild(option);
+    }
+  }
+
+  function populateDropdownWithOptions(selectElement, defaultText, options) {
+    if (!selectElement) return;
+    selectElement.replaceChildren(createDefaultOption(defaultText));
+    if (typeof HTMLSelectedContentElement !== "undefined" &&
+        [UI.listTab1, UI.searchengineSelect].includes(selectElement)) {
+      const trigger = document.createElement("button");
+      trigger.type = "button";
+      trigger.appendChild(document.createElement("selectedcontent"));
+      selectElement.prepend(trigger);
+    }
+    appendListOptions(selectElement, options);
     selectElement.value = "0";
   }
-  async function loadAndPopulateLists() {
+
+  function populateEditorLists(groups) {
+    const select = UI.listTab2;
+    if (!select) return;
+    const previous = select.value;
+    const trigger = UI.editorListName?.parentElement;
+    select.replaceChildren(createDefaultOption("Choose a list"));
+    if (trigger?.localName === "button") select.prepend(trigger);
+    for (const [label, options] of groups) {
+      if (!options.length) continue;
+      const group = document.createElement("optgroup");
+      group.label = globalThis.fdLabel?.(label) ?? label;
+      appendListOptions(group, options);
+      select.appendChild(group);
+    }
+    if (!selectOptionByValue(select, previous)) select.value = "0";
+  }
+
+  function getListLabel(listKey) {
+    const { LIST_PREFIX_DORK, LIST_PREFIX_RESULT, LIST_PREFIX_GENERAL } = CONSTANTS;
+    if (listKey.startsWith(LIST_PREFIX_DORK)) {
+      return { category: "Dork", name: listKey.slice(LIST_PREFIX_DORK.length) };
+    }
+    if (listKey.startsWith(LIST_PREFIX_RESULT)) {
+      return { category: "Result", name: listKey.slice(LIST_PREFIX_RESULT.length) };
+    }
+    // Historical categories are part of the name and may distinguish two lists.
+    return { category: "List", name: listKey.slice(LIST_PREFIX_GENERAL.length) };
+  }
+  async function loadAndPopulateLists(keepSelections = false) {
+    rememberEditorDraft();
     console.log(`[${Date.now()}] [loadAndPopulateLists] Fetching list keys...`); // Timestamp
     let listKeys = [];
+    let data;
     try {
-      const data = await getStorageData(null);
+      data = await getStorageData(null);
       listKeys = Object.keys(data).filter(
         (key) =>
           key.startsWith(CONSTANTS.LIST_PREFIX_GENERAL) &&
@@ -623,91 +638,65 @@ document.addEventListener("DOMContentLoaded", async function () {
       listKeys = [];
     }
     const tab1Options = [];
-    const tab2AndDelOptions = [];
+    const libraryRows = [];
+    const otherOptions = [];
     const autoImportOptions = [];
-    listKeys.forEach((listKey) => {
-      const isPayload = listKey.startsWith(CONSTANTS.LIST_PREFIX_DORK);
-      const isResult = listKey.startsWith(CONSTANTS.LIST_PREFIX_RESULT);
-      const categoryLabel = isPayload ? "Dork" : isResult ? "Result" : "List";
-      const secondHyphenIndex = listKey.indexOf(
-        "-",
-        CONSTANTS.LIST_PREFIX_GENERAL.length
-      );
-      const displayNameLower = (
-        secondHyphenIndex !== -1
-          ? listKey.substring(secondHyphenIndex + 1)
-          : listKey
-      ).toLowerCase();
-      const truncatedName = truncateText(displayNameLower, 20);
-      if (isPayload) {
+    const labelCounts = new Map();
+    const labels = listKeys.map((listKey) => {
+      const { category, name } = getListLabel(listKey);
+      const shortName = truncateText(name, 20);
+      const shortLabel = `${category}: ${shortName}`;
+      labelCounts.set(shortLabel, (labelCounts.get(shortLabel) || 0) + 1);
+      return { listKey, category, name, shortName, shortLabel };
+    });
+    labels.forEach(({ listKey, category, name, shortName, shortLabel }) => {
+      const displayName = labelCounts.get(shortLabel) > 1 ? name : shortName;
+      if (category === "Dork") {
         tab1Options.push({
           value: listKey,
-          text: truncatedName,
-          title: `${displayNameLower} [Dork List] Key: ${listKey}`,
+          text: displayName,
+          title: `${name} [Dork List] Key: ${listKey}`,
           className: "addopt",
         });
       }
-      tab2AndDelOptions.push({
-        value: listKey,
-        text: `${categoryLabel}: ${truncatedName}`,
-        title: `Full Key: ${listKey}`,
-        className: "addopt",
-      });
-      if (isResult) {
+      if (category === "List") {
+        otherOptions.push({ value: listKey, text: displayName, title: name });
+      }
+      libraryRows.push({ listKey, category, name, lines: data[listKey].filter(Boolean).length });
+      if (category === "Result") {
         autoImportOptions.push({
           value: listKey,
-          text: truncatedName,
+          text: displayName,
           title: `Full Key: ${listKey}`,
           className: "addopt",
         });
       }
     });
-    populateDropdownWithOptions(UI.listTab1, "Dork List", tab1Options);
-    console.log(
-      `[${Date.now()}] [loadAndPopulateLists] Populating listTab2...`
-    );
-    populateDropdownWithOptions(UI.listTab2, "Select List", tab2AndDelOptions);
-    console.log(
-      `[${Date.now()}] [loadAndPopulateLists] FINISHED populating listTab2.`
-    );
-    populateDropdownWithOptions(
-      UI.listDelDropdown,
-      "Select list",
-      tab2AndDelOptions
-    );
+    const selectedList = UI.listTab1?.value;
+    const resultList = UI.autoImportResultList?.value;
+    populateDropdownWithOptions(UI.listTab1, "Choose a list", tab1Options);
+    selectOptionByValue(UI.listTab1, selectedList);
+    populateEditorLists([
+      ["Dork lists", tab1Options],
+      ["Result lists", autoImportOptions],
+      ["Other lists", otherOptions],
+    ]);
+    UI.library?.render(libraryRows);
     populateDropdownWithOptions(
       UI.autoImportResultList,
       "Select Result List",
       autoImportOptions
     );
-    try {
-      const savedListData = await getStorageData(
-        CONSTANTS.STORAGE_KEYS.LIST_SAVE_TAB1
-      );
-      const savedListKeyTab1 =
-        savedListData[CONSTANTS.STORAGE_KEYS.LIST_SAVE_TAB1];
-      if (savedListKeyTab1) {
-        if (!selectOptionByValue(UI.listTab1, savedListKeyTab1)) {
-          console.log(
-            `[loadAndPopulateLists] Saved Tab 1 list ${savedListKeyTab1} not found, removing preference.`
-          );
-          await removeStorageData(CONSTANTS.STORAGE_KEYS.LIST_SAVE_TAB1);
-        } else {
-          console.log(
-            `[loadAndPopulateLists] Restored Tab 1 selection: ${savedListKeyTab1}`
-          );
-        }
-      }
-    } catch (e) {
-      console.error("Error restoring Tab 1 list selection", e);
+    if (keepSelections) {
+      selectOptionByValue(UI.autoImportResultList, resultList);
     }
-    console.log(
-      `[${Date.now()}] [loadAndPopulateLists] Finished populating all list dropdowns.`
-    );
+    markRecoveredDrafts();
+    updateEditorControls();
   }
-  async function loadAndPopulateEngines() {
-    console.log("[loadAndPopulateEngines] Populating engines...");
+  async function populateSearchEngineDropdown() {
+    console.log("[populateSearchEngineDropdown] Populating engines...");
     if (!UI.searchengineSelect) return;
+    const requestId = ++engineLoadId;
     let engineOptions = [];
     try {
       const data = await getStorageData([
@@ -735,6 +724,8 @@ document.addEventListener("DOMContentLoaded", async function () {
           displayName = domainParts[domainParts.length - 2];
         displayName =
           displayName.charAt(0).toUpperCase() + displayName.slice(1);
+        if (displayName === "Github") displayName = "GitHub";
+        if (displayName === "Duckduckgo") displayName = "DuckDuckGo";
         const truncatedDisplayName = truncateText(displayName, 15);
         return {
           value: engineData.key,
@@ -742,19 +733,23 @@ document.addEventListener("DOMContentLoaded", async function () {
           title: engineData.key,
         };
       });
+      if (requestId !== engineLoadId) return;
       UI.searchengineSelect.disabled = engineOptions.length === 0;
     } catch (error) {
       console.error("Error fetching search engines:", error);
-      UI.searchengineSelect.disabled = true;
+      if (!UI.searchengineSelect.options.length) UI.searchengineSelect.disabled = true;
+      return;
     }
+    const selectedEngine = UI.searchengineSelect.value;
     populateDropdownWithOptions(
       UI.searchengineSelect,
-      "Search Engine",
+      "Choose an engine",
       engineOptions
     );
+    selectOptionByValue(UI.searchengineSelect, selectedEngine);
     if (engineOptions.length === 0)
       console.warn("No search engines found eligible for dropdown.");
-    console.log("[loadAndPopulateEngines] Finished populating engines.");
+    console.log("[populateSearchEngineDropdown] Finished populating engines.");
   }
   function selectOptionByValue(selectElement, valueToSelect) {
     if (
@@ -819,12 +814,20 @@ document.addEventListener("DOMContentLoaded", async function () {
     } = {}
   ) {
     if (!listKey || !UI.listTab2) return false;
+    if (isEditorLoading) return false;
+    rememberEditorDraft();
+    if (
+      editorDrafts.get(editorListKey)?.dirty &&
+      UI.listTab2.value === editorListKey
+    ) {
+      return editorListKey === listKey;
+    }
     if (!selectOptionByValue(UI.listTab2, listKey)) {
       console.warn(`[selectListAndRefreshTextarea] List not found: ${listKey}`);
       return false;
     }
 
-    await loadSelectedDorkListContent();
+    if (!(await loadSelectedDorkListContent())) return false;
     if (switchToEditList) {
       showDorkList({ focusTextarea });
     }
@@ -834,15 +837,22 @@ document.addEventListener("DOMContentLoaded", async function () {
     return true;
   }
   function resetDorkListSelections() {
+    rememberEditorDraft();
+    editorListKey = null;
+    editorLoadId += 1;
+    isEditorLoading = false;
     UI.allListDropdowns.forEach((list) => {
       if (list) list.value = "0";
     });
     if (UI.autoImportResultList) UI.autoImportResultList.value = "0";
     clearPayloadInput();
-    if (UI.nbrCounter) UI.nbrCounter.textContent = "0";
+    if (UI.nbrCounter) {
+      UI.nbrCounter.textContent = "0";
+      UI.nbrCounter.hidden = true;
+    }
     UI.listTab1?.dispatchEvent(new Event("change"));
     UI.listTab2?.dispatchEvent(new Event("change"));
-    UI.listDelDropdown?.dispatchEvent(new Event("change"));
+    updateEditorControls();
   }
   async function handleGoButtonClick() {
     hideErrorTab1();
@@ -871,11 +881,11 @@ document.addEventListener("DOMContentLoaded", async function () {
 
     if (isStarting) {
       UI.dorkOptionsProceed.disabled = true;
-      UI.dorkOptionsProceed.textContent = "Starting...";
+      UI.dorkOptionsProceed.textContent = labelForUI("Starting...");
       return;
     }
 
-    UI.dorkOptionsProceed.textContent = "Proceed";
+    UI.dorkOptionsProceed.textContent = labelForUI("Confirm");
     validateDorkOptionsModal();
   }
 
@@ -977,6 +987,8 @@ document.addEventListener("DOMContentLoaded", async function () {
               [],
               UI.dorkOptionsModal // Show error in the correct modal
             );
+          } else if (response?.cancelled) {
+            hideDorkOptionsModal();
           } else if (response && !response.success) {
             console.error("Background script reported error:", response.error);
             showModal(
@@ -1067,26 +1079,30 @@ document.addEventListener("DOMContentLoaded", async function () {
 
     const isReady = inputsValid && count > 0 && !limitExceeded;
     UI.runStatusDot.classList.toggle("status-dot-ready", isReady);
-    UI.runStatusDot.classList.toggle("status-dot-missing", !isReady);
+    UI.runStatusDot.classList.toggle("status-dot-missing", !isReady && !missing.length);
 
     if (isReady) {
-      const queryLabel = count === 1 ? "query" : "queries";
+      const queryLabel = labelForUI(count === 1 ? "query" : "queries");
       const engineLabel = getSelectedOptionLabel(UI.searchengineSelect) || "Engine";
-      UI.runStatusState.textContent = "Ready";
+      UI.runStatusState.textContent = labelForUI("Ready");
       UI.runStatusDetail.textContent = `${count} ${queryLabel} · ${engineLabel}`;
       return;
     }
 
-    UI.runStatusState.textContent = "Missing";
+    UI.runStatusState.textContent = missing.length ? "" : labelForUI("Check");
 
     if (missing.length > 0) {
-      UI.runStatusDetail.textContent = `Choose ${formatMissingItems(missing)}`;
+      UI.runStatusDetail.textContent = labelForUI(missing.length === 3
+        ? "Choose a target, engine and list"
+        : `Choose ${formatMissingItems(missing)}`);
     } else if (limitExceeded) {
-      UI.runStatusDetail.textContent = `${count}/${CONSTANTS.TAB_LIMIT} queries max`;
+      UI.runStatusDetail.textContent = french
+        ? `${count}/${CONSTANTS.TAB_LIMIT} requêtes max.`
+        : `${count}/${CONSTANTS.TAB_LIMIT} queries max`;
     } else if (count === 0) {
-      UI.runStatusDetail.textContent = "Dork list is empty";
+      UI.runStatusDetail.textContent = labelForUI("Dork list is empty");
     } else {
-      UI.runStatusDetail.textContent = "Check target, engine, and dork list";
+      UI.runStatusDetail.textContent = labelForUI("Check target, engine, and dork list");
     }
   }
 
@@ -1148,8 +1164,8 @@ document.addEventListener("DOMContentLoaded", async function () {
   }
   async function createDorkList() {
     const listNameInputEl = UI.listNameInput;
-    const isResultCheckboxEl = UI.isResultListCheckbox;
-    if (!listNameInputEl || !isResultCheckboxEl) {
+    const resultOption = UI.isResultList;
+    if (!listNameInputEl || !resultOption) {
       console.error("Missing UI elements for list creation.");
       showModal("UI Error: Cannot create list.");
       return;
@@ -1161,31 +1177,20 @@ document.addEventListener("DOMContentLoaded", async function () {
       );
       return;
     }
-    const isResult = isResultCheckboxEl.checked;
+    const isResult = resultOption.checked;
     const prefix = isResult
       ? CONSTANTS.LIST_PREFIX_RESULT
       : CONSTANTS.LIST_PREFIX_DORK;
     const categoryType = isResult ? "Result" : "Dork";
     const listStorageKey = `${prefix}${listNameValue}`;
     try {
-      const data = await getStorageData(listStorageKey);
-      if (typeof data[listStorageKey] !== "undefined") {
-        showModal(
-          `Error: List "${listNameValue}" already exists as a ${categoryType} list.`
-        );
-        return;
-      }
-      const updatedAtKey = getListUpdatedAtStorageKey(listStorageKey);
-      await setStorageData({
-        [listStorageKey]: [],
-        ...(updatedAtKey ? { [updatedAtKey]: new Date().toISOString() } : {}),
-      });
-      showSuccessAnimation("List created!");
+      await sendListRequest("createList", listStorageKey);
+      showSuccessAnimation("List created");
       await loadAndPopulateLists();
       listNameInputEl.value = "";
-      isResultCheckboxEl.checked = false;
+      UI.isDorkList.checked = true;
       selectOptionByValue(UI.listTab2, listStorageKey);
-      selectOptionByValue(UI.listDelDropdown, listStorageKey);
+      UI.library.finish(listStorageKey);
       if (!isResult && UI.listTab1) {
         selectOptionByValue(UI.listTab1, listStorageKey);
         UI.listTab1.dispatchEvent(new Event("change"));
@@ -1195,7 +1200,13 @@ document.addEventListener("DOMContentLoaded", async function () {
       }
     } catch (error) {
       console.error("Error creating dork list:", error);
-      showModal(`Error saving list: ${error.message}`);
+      if (error.code === "LIST_EXISTS") {
+        showModal(french ? `La liste « ${listNameValue} » existe déjà dans cette catégorie.`
+          : `List "${listNameValue}" already exists as a ${categoryType} list.`);
+      } else {
+        showModal(french ? `Création de la liste impossible. ${error.message}`
+          : `Error creating list: ${error.message}`);
+      }
     }
   }
   function validateListName(name) {
@@ -1212,120 +1223,221 @@ document.addEventListener("DOMContentLoaded", async function () {
     ];
     return !reservedPrefixes.some((prefix) => listName.startsWith(prefix));
   }
-  async function deleteDorkList() {
-    if (!UI.listDelDropdown) {
-      console.error("Delete list dropdown UI element not found.");
-      showModal("UI Error: Cannot access list dropdown.");
+  async function deleteDorkList(listStorageKey) {
+    if (!listStorageKey || listStorageKey === "0") return;
+    const useFrench = document.documentElement?.lang === "fr";
+    let snapshot;
+    try {
+      snapshot = await sendListRequest("getListSnapshot", listStorageKey);
+      if (!snapshot.exists) throw new Error("The selected list no longer exists.");
+    } catch (error) {
+      showModal(useFrench
+        ? `Impossible d’ouvrir cette liste. ${globalThis.fdLabel?.(error.message) ?? error.message}`
+        : `Could not load the list for deletion: ${error.message}`);
       return;
     }
-    const selectedOption =
-      UI.listDelDropdown.options[UI.listDelDropdown.selectedIndex];
-    const listStorageKey = selectedOption.value;
-    const displayNameWithCategory = selectedOption.text;
-    if (listStorageKey === "0") {
-      showModal("Please choose a list to delete.");
-      UI.listDelDropdown.addEventListener("change", () => hideModal(), {
-        once: true,
-      });
-      return;
-    }
-    const messageText = `Are you sure you want to delete the list "${displayNameWithCategory}"? This cannot be undone.`;
+    const { category, name } = getListLabel(listStorageKey);
+    const messageText = useFrench
+      ? `Supprimer définitivement la liste « ${name} » (${category === "Result" ? "Résultat" : category}) ?`
+      : `Delete "${category}: ${name}"? This cannot be undone.`;
     setupConfirmationModal(
       messageText,
       async () => {
         hideModal();
         try {
-          await removeStorageData(
-            [listStorageKey, getListUpdatedAtStorageKey(listStorageKey)].filter(Boolean)
-          );
-          const allData = await getStorageData(null);
-          const keysToRemovePrefs = Object.keys(allData).filter(
-            (key) =>
-              (key.startsWith("tab2Save-") &&
-                allData[key] === listStorageKey) ||
-              (key === CONSTANTS.STORAGE_KEYS.LIST_SAVE_TAB1 &&
-                allData[key] === listStorageKey)
-          );
-          if (keysToRemovePrefs.length > 0) {
-            await removeStorageData(keysToRemovePrefs);
-          }
+          await sendListRequest("deleteList", listStorageKey, {
+            expectedRevision: snapshot.revision,
+            expectedItems: snapshot.items,
+          });
+          editorDrafts.delete(listStorageKey);
+          editorDrafts.onChange?.(listStorageKey);
+          if (editorListKey === listStorageKey) editorListKey = null;
           await loadAndPopulateLists();
           resetDorkListSelections();
           await updatePayloadUpdatedAt("0");
-          showModal("List deleted successfully.");
+          UI.library.finish();
+          showSuccessAnimation("List deleted");
         } catch (error) {
           console.error(`Error deleting list ${listStorageKey}:`, error);
-          showModal(`Failed to delete list: ${error.message}`);
+          showModal(error.code === "LIST_CONFLICT"
+            ? "The list changed while the confirmation was open. Review it before deleting."
+            : (useFrench
+                ? `Suppression impossible. ${error.message}` : `Failed to delete list: ${error.message}`));
         }
       },
-      () => {
-        console.log("Deletion cancelled by user.");
-        hideModal();
-      }
+      "Delete list"
     );
   }
   function setupConfirmationModal(
     message,
     onConfirm,
-    onCancel = () => hideModal()
+    label = "Delete"
   ) {
     showModal(message, [
-      { text: "YES", class: "confirm", onClick: onConfirm },
-      { text: "NO", class: "standard", onClick: onCancel },
+      { text: "Cancel", class: "standard", onClick: () => hideModal() },
+      { text: label, class: "confirm", onClick: onConfirm },
     ]);
   }
-  async function loadSelectedDorkListContent() {
+  function updateEditorControls() {
+    updateEditorListType();
+    const hasLoadedSelection = Boolean(
+      editorListKey && UI.listTab2?.value === editorListKey && !isEditorLoading
+    );
+    if (UI.payloadInput) {
+      UI.payloadInput.readOnly = !hasLoadedSelection;
+      const fr = document.documentElement.lang === "fr";
+      UI.payloadInput.placeholder = hasLoadedSelection ? (fr ? "Un élément par ligne" : "One item per line")
+        : isEditorLoading ? (fr ? "Chargement…" : "Loading list…")
+          : (fr ? "Choisis une liste" : "Choose a list above");
+    }
+    const saveButton = document.getElementById("save");
+    if (saveButton) saveButton.disabled = !hasLoadedSelection || isEditorSaving;
+    updateEditorDraftStatus();
+  }
+
+  function updateEditorListType() {
+    const badge = UI.editorListType;
+    if (!badge || !UI.listTab2) return;
+    const key = UI.listTab2.value;
+    const selected = key && key !== "0" ? getListLabel(key) : null;
+    const category = selected?.category || "";
+    badge.hidden = !selected;
+    badge.textContent = category;
+    badge.dataset.type = category.toLowerCase();
+    const fr = document.documentElement.lang === "fr";
+    const categoryLabel = fr && category === "Result" ? "Résultat" : category;
+    UI.listTab2.title = selected ? categoryLabel + " · " + selected.name : "";
+    UI.payloadInput?.setAttribute("aria-label", selected
+      ? (fr ? "Contenu de " : "Contents of ") + selected.name
+      : (fr ? "Contenu de la liste" : "List contents"));
+  }
+
+  function updateEditorDraftStatus() {
+    const dirty = Boolean(editorListKey && UI.listTab2?.value === editorListKey &&
+      editorDrafts.get(editorListKey)?.dirty);
+    if (dirty && UI.editorImportStatus?.textContent) UI.editorImportStatus.textContent = "";
+    if (UI.editorDraftStatus) {
+      UI.editorDraftStatus.hidden = !dirty;
+      const label = dirty ? (document.documentElement.lang === "fr" ? "Modifié" : "Unsaved") : "";
+      if (UI.editorDraftStatus.textContent !== label) UI.editorDraftStatus.textContent = label;
+    }
+    if (UI.discardDraft) {
+      UI.discardDraft.hidden = !dirty;
+      UI.discardDraft.disabled = isEditorLoading || isEditorSaving;
+    }
+    const hasTime = Boolean(UI.payloadUpdatedAt?.textContent);
+    if (UI.payloadUpdatedAt) UI.payloadUpdatedAt.hidden = dirty || !hasTime ||
+      isEditorLoading || !editorListKey || UI.listTab2?.value !== editorListKey;
+    UI.editorTools?.sync();
+  }
+
+  function rememberEditorDraft() {
+    if (!editorListKey || isEditorLoading || !UI.payloadInput) return;
+    const draft = editorDrafts.get(editorListKey);
+    if (!draft || draft.value === UI.payloadInput.value) return;
+    UI.editorTools?.record(draft);
+    editorRevision += 1;
+    draft.value = UI.payloadInput.value;
+    // The old text is no longer a safe baseline once a write has been sent.
+    draft.dirty = draft.writePending || draft.value !== draft.savedValue;
+    updateEditorDraftStatus();
+    editorDrafts.onChange?.(editorListKey);
+  }
+
+  function markDraftConflict(listKey, draft) {
+    if (editorDrafts.get(listKey) !== draft) return;
+    // Keep the original snapshot for optimistic locking, but never treat its
+    // text as saved after the list was changed or removed in another view.
+    draft.savedValue = null;
+    if (!draft.dirty) {
+      draft.dirty = true;
+      editorDrafts.onChange?.(listKey);
+    }
+  }
+
+  function resetEditorDrafts() {
+    editorLoadId += 1;
+    editorRevision += 1;
+    editorListKey = null;
+    isEditorLoading = false;
+    editorDrafts.clear();
+    if (UI.payloadInput) UI.payloadInput.value = "";
+    updateEditorControls();
+  }
+
+  async function loadSelectedDorkListContent({ replaceDraft = false } = {}) {
     console.log(`[loadSelectedDorkListContent] Called.`);
     if (!UI.listTab2 || !UI.payloadInput) {
       console.warn(
         "[loadSelectedDorkListContent] Missing UI elements (listTab2 or payloadInput)."
       );
-      return;
+      return false;
     }
+    rememberEditorDraft();
     const effectiveListKey = UI.listTab2.value;
-    console.log(
-      `[loadSelectedDorkListContent] Effective list key: ${effectiveListKey}`
-    );
+    const loadId = ++editorLoadId;
+    editorRevision += 1;
+    isEditorLoading = true;
+    setPayloadUpdatedAtText("");
+    updateEditorControls();
+    const isCurrentLoad = () =>
+      editorLoadId === loadId && UI.listTab2.value === effectiveListKey;
     if (effectiveListKey === "0") {
       console.log(
         "[loadSelectedDorkListContent] Effective key is '0', clearing input."
       );
-      clearPayloadInput();
+      editorListKey = null;
+      UI.payloadInput.value = "";
+      isEditorLoading = false;
+      updateEditorControls();
+      updatePayloadLineCount();
       await updatePayloadUpdatedAt(effectiveListKey);
-      return;
-    }
-    let displayNameForError = effectiveListKey;
-    const matchingOption = Array.from(UI.listTab2.options).find(
-      (opt) => opt.value === effectiveListKey
-    );
-    if (matchingOption) {
-      displayNameForError = matchingOption.textContent;
+      return false;
     }
     try {
-      const data = await getStorageData(effectiveListKey);
-      if (data && Array.isArray(data[effectiveListKey])) {
-        const content = data[effectiveListKey].filter(Boolean).join("\n");
-        UI.payloadInput.value = content;
-        console.log(
-          `[loadSelectedDorkListContent] Loaded content for ${effectiveListKey}.`
-        );
-      } else {
-        UI.payloadInput.value = "";
-        console.warn(
-          `[loadSelectedDorkListContent] List data for key ${effectiveListKey} is missing or not an array.`
-        );
+      const snapshot = await sendListRequest("getListSnapshot", effectiveListKey);
+      if (!isCurrentLoad()) return false;
+      if (!snapshot.exists || !Array.isArray(snapshot.items)) {
+        throw new Error("The selected list no longer exists.");
       }
+      const content = snapshot.items.filter(Boolean).join("\n");
+      let draft = editorDrafts.get(effectiveListKey);
+      // Reopening a popup can recover a draft whose save was already committed.
+      // In an active editor the pending write still owns its draft until it replies.
+      if (replaceDraft || (!draft?.writePending && (!draft?.dirty || draft.value === content))) {
+        const hadChanges = draft?.dirty;
+        draft = { value: content, savedValue: content, snapshot, dirty: false };
+        editorDrafts.set(effectiveListKey, draft);
+        if (replaceDraft || hadChanges) editorDrafts.onChange?.(effectiveListKey);
+      } else if (!draft.writePending &&
+          (draft.snapshot.revision !== snapshot.revision || draft.savedValue !== content)) {
+        markDraftConflict(effectiveListKey, draft);
+      }
+      editorListKey = effectiveListKey;
+      UI.payloadInput.value = draft.value;
+      isEditorLoading = false;
+      updateEditorControls();
       updatePayloadLineCount();
       await updatePayloadUpdatedAt(effectiveListKey);
+      return isCurrentLoad();
     } catch (error) {
-      console.error(
-        `[loadSelectedDorkListContent] Error loading dork list ${effectiveListKey}:`,
-        error
-      );
-      UI.payloadInput.value = `// Error loading list: ${displayNameForError}`;
+      if (!isCurrentLoad()) return false;
+      console.error("[loadSelectedDorkListContent] Could not load the selected list.");
+      const draft = editorDrafts.get(effectiveListKey);
+      if (draft?.dirty) markDraftConflict(effectiveListKey, draft);
+      editorListKey = draft?.dirty ? effectiveListKey : null;
+      UI.payloadInput.value = draft?.value || "";
+      isEditorLoading = false;
+      updateEditorControls();
       updatePayloadLineCount();
       await updatePayloadUpdatedAt(effectiveListKey);
-      showModal(`Error loading list content: ${error.message}`);
+      if (!isCurrentLoad()) return false;
+      showModal(document.documentElement?.lang === "fr"
+        ? `Impossible de charger la liste. ${error.message}` +
+          (draft?.dirty ? " Ton brouillon est conservé. Tu peux toujours le modifier et le copier." : "")
+        : `Error loading list content: ${error.message}` +
+          (draft?.dirty ? " Your draft has been kept. You can still edit and copy it." : ""));
+      return false;
     }
   }
   function updatePayloadLineCount() {
@@ -1335,8 +1447,8 @@ document.addEventListener("DOMContentLoaded", async function () {
           .length
       : 0;
     UI.nbrTab2.textContent = lineCount;
-    UI.payloadLineLabel.textContent = lineCount === 1 ? "Line" : "Lines";
-    updatePayloadEditorLabel();
+    UI.payloadLineLabel.textContent = (document.documentElement.lang === "fr" ? "Ligne" : "Line") +
+      (lineCount === 1 ? "" : "s");
     updatePayloadLineNumbers();
   }
 
@@ -1372,35 +1484,10 @@ document.addEventListener("DOMContentLoaded", async function () {
     });
   }
 
-  function updatePayloadEditorLabel() {
-    if (!UI.payloadEditorLabel || !UI.listTab2) return;
-
-    const selectedOption = UI.listTab2.options[UI.listTab2.selectedIndex];
-    const selectedText = selectedOption?.textContent?.trim().toUpperCase() || "";
-    const selectedValue = UI.listTab2.value || "";
-
-    if (
-      selectedValue.startsWith(CONSTANTS.LIST_PREFIX_RESULT) ||
-      selectedText.startsWith("RESULT:") ||
-      selectedText.startsWith("R :")
-    ) {
-      UI.payloadEditorLabel.textContent = "Result";
-      return;
-    }
-
-    if (
-      selectedValue.startsWith(CONSTANTS.LIST_PREFIX_DORK) ||
-      selectedText.startsWith("DORK:") ||
-      selectedText.startsWith("D :")
-    ) {
-      UI.payloadEditorLabel.textContent = "Dork list / Payload";
-      return;
-    }
-
-    UI.payloadEditorLabel.textContent = "Payload";
-  }
   function clearPayloadInput() {
+    UI.editorTools?.beforeChange("clear");
     if (UI.payloadInput) UI.payloadInput.value = "";
+    rememberEditorDraft();
     updatePayloadLineCount();
   }
   function removeEmptyPayloadLines() {
@@ -1409,80 +1496,160 @@ document.addEventListener("DOMContentLoaded", async function () {
       .split("\n")
       .filter((line) => line.trim() !== "")
       .join("\n");
+    rememberEditorDraft();
     updatePayloadLineCount();
+  }
+  function uniquePayloadLines(value) {
+    return [...new Set(value.split("\n").filter((line) => line.trim() !== ""))];
   }
   function removeDuplicatePayloads() {
     if (!UI.payloadInput || typeof UI.payloadInput.value !== "string") return;
-    const lines = UI.payloadInput.value.split("\n");
-    const uniqueLines = [
-      ...new Set(lines.filter((line) => line.trim() !== "")),
-    ];
-    UI.payloadInput.value = uniqueLines.join("\n");
+    UI.payloadInput.value = uniquePayloadLines(UI.payloadInput.value).join("\n");
+    rememberEditorDraft();
     updatePayloadLineCount();
   }
   async function saveDorkListContent() {
     if (!UI.listTab2 || !UI.payloadInput) return false;
     const selectedOption = UI.listTab2.options[UI.listTab2.selectedIndex];
-    const listStorageKey = selectedOption.value;
-    if (listStorageKey === "0") {
-      showErrorAnimation("No list selected");
+    const listStorageKey = selectedOption?.value;
+    if (!listStorageKey || listStorageKey === "0") {
+      showErrorAnimation("No list selected", "warning");
       if (UI.listTab2) setFieldError(UI.listTab2, true);
       return false;
     }
-    removeDuplicatePayloads();
-    removeEmptyPayloadLines();
-    const linesToSave = UI.payloadInput.value.split("\n");
+    if (isEditorLoading || isEditorSaving || editorListKey !== listStorageKey) {
+      showErrorAnimation("Wait for the selected list to finish loading", "info");
+      return false;
+    }
+    // Keep the original text intact until the storage write has succeeded.
+    rememberEditorDraft();
+    const draft = editorDrafts.get(listStorageKey);
+    if (!draft) return false;
+    const submittedValue = draft.value;
+    const linesToSave = uniquePayloadLines(submittedValue);
     let wasUpdated = false;
     const updatedLines = linesToSave.map((line) => {
-      if (line.includes("*replace*")) {
+      if (listStorageKey.startsWith(CONSTANTS.LIST_PREFIX_DORK) && line.includes("*replace*")) {
         wasUpdated = true;
         return line.replace(/\*replace\*/g, "$target");
       }
       return line;
     });
-    if (wasUpdated) {
-      UI.payloadInput.value = updatedLines.join("\n");
-      updatePayloadLineCount();
-      showModal(
-        "Note: Deprecated '*replace*' placeholder was updated to '$target'. Your list content reflects this change. Click 'Save' again if needed or proceed.",
-        [],
-        UI.settingsModal
-      );
-    }
+    const saveValue = updatedLines.join("\n");
+    const loadId = editorLoadId;
+    const isDisplayedDraft = () =>
+      editorDrafts.get(listStorageKey) === draft &&
+      editorListKey === listStorageKey &&
+      UI.listTab2.value === listStorageKey &&
+      !isEditorLoading;
+    const isCurrentEditor = () => editorLoadId === loadId && isDisplayedDraft();
+    isEditorSaving = true;
+    updateEditorControls();
     try {
-      const updatedAtKey = getListUpdatedAtStorageKey(listStorageKey);
-      const updatedAt = new Date().toISOString();
-      await setStorageData({
-        [listStorageKey]: updatedLines,
-        ...(updatedAtKey ? { [updatedAtKey]: updatedAt } : {}),
+      const current = await sendListRequest("getListSnapshot", listStorageKey);
+      if (!isCurrentEditor()) return false;
+      if (!current.exists) {
+        markDraftConflict(listStorageKey, draft);
+        showModal("This list was deleted. Your draft has been kept. Copy it to another list to save your changes.");
+        return false;
+      }
+      if (current.revision !== draft.snapshot.revision) {
+        throw Object.assign(new Error("The list changed."), { code: "LIST_CONFLICT" });
+      }
+      if (UI.payloadInput.value !== submittedValue) {
+        showErrorAnimation("Text changed before saving. Save again.", "warning");
+        return false;
+      }
+      draft.writePending = true;
+      const committed = await sendListRequest("saveListSnapshot", listStorageKey, {
+        items: saveValue ? updatedLines : [],
+        expectedRevision: draft.snapshot.revision,
+        expectedItems: draft.snapshot.items,
       });
-      setPayloadUpdatedAtText(formatListUpdatedAt(updatedAt));
-      showSuccessAnimation("List saved!");
-      if (UI.listTab2) setFieldError(UI.listTab2, false);
+      draft.writePending = false;
+      // A → B → A may display the same draft under a new load id. Synchronize
+      // that draft, while leaving any replacement created by a reset untouched.
+      if (editorDrafts.get(listStorageKey) !== draft) return true;
+      draft.snapshot = committed;
+      draft.savedValue = saveValue;
+      if (isDisplayedDraft()) draft.value = UI.payloadInput.value;
+      if (draft.value === submittedValue) draft.value = saveValue;
+      draft.dirty = draft.value !== draft.savedValue;
+      editorDrafts.onChange?.(listStorageKey);
+      if (isDisplayedDraft()) {
+        if (UI.payloadInput.value !== draft.value) {
+          UI.payloadInput.value = draft.value;
+          updatePayloadLineCount();
+        }
+        setPayloadUpdatedAtText(formatListUpdatedAt(committed.updatedAt));
+        if (wasUpdated && !draft.dirty) {
+          showModal("List saved. The deprecated '*replace*' placeholder was updated to '$target'.");
+        } else if (draft.dirty) {
+          showErrorAnimation("Previous version saved. New edits are unsaved.", "warning");
+        } else {
+          showSuccessAnimation("List saved!");
+        }
+        setFieldError(UI.listTab2, false);
+      }
       if (UI.listTab1?.value === listStorageKey) {
         await updateDorkCounter(listStorageKey);
       }
       return true;
     } catch (error) {
+      if (error.code === "LIST_CONFLICT") {
+        markDraftConflict(listStorageKey, draft);
+        if (!isDisplayedDraft()) return false;
+        const conflictRevision = editorRevision;
+        showModal(
+          "This list changed in another window. Your draft has been kept. Reloading will discard your edits.",
+          [
+            { text: "Keep draft", onClick: () => hideModal() },
+            {
+              text: "Reload saved list",
+              class: "secondary",
+              onClick: async () => {
+                hideModal();
+                if (!isDisplayedDraft() || editorRevision !== conflictRevision) return;
+                await loadSelectedDorkListContent({ replaceDraft: true });
+              },
+            },
+          ]
+        );
+        return false;
+      }
       console.error(`Error saving dork list ${listStorageKey}:`, error);
       showErrorAnimation("Could not save list");
-      showModal(`Error saving list: ${error.message}`);
+      showModal(document.documentElement?.lang === "fr"
+        ? `Impossible d’enregistrer la liste. ${error.message}` : `Error saving list: ${error.message}`);
       return false;
+    } finally {
+      draft.writePending = false;
+      isEditorSaving = false;
+      updateEditorControls();
     }
   }
   async function pasteFromClipboard() {
-    if (!UI.payloadInput) return;
+    if (!UI.payloadInput || isEditorLoading || !editorListKey) return;
+    const listKey = editorListKey;
+    const loadId = editorLoadId;
+    const revision = editorRevision;
     try {
       const text = await navigator.clipboard.readText();
+      if (
+        editorListKey !== listKey || UI.listTab2?.value !== listKey ||
+        editorLoadId !== loadId || editorRevision !== revision
+      ) return;
       if (text) {
         const currentContent = UI.payloadInput.value;
         const separator = currentContent.trim().length > 0 ? "\n" : "";
-        UI.payloadInput.value += separator + text;
+        // Paste and cleanup form a single undoable edit.
+        const pasted = text.replace(/\r\n?/g, "\n");
+        UI.editorTools?.beforeChange("paste");
+        UI.payloadInput.value = uniquePayloadLines(currentContent + separator + pasted).join("\n");
+        rememberEditorDraft();
         updatePayloadLineCount();
-        removeEmptyPayloadLines();
-        removeDuplicatePayloads();
       } else {
-        showErrorAnimation("Clipboard is empty");
+        showFeedbackAnimation({ text: "Clipboard is empty", type: "info" });
       }
     } catch (err) {
       console.error("Failed to read clipboard contents: ", err);
@@ -1494,7 +1661,7 @@ document.addEventListener("DOMContentLoaded", async function () {
     if (!UI.payloadInput) return;
     const text = UI.payloadInput.value;
     if (!text.trim()) {
-      showErrorAnimation("Nothing to copy");
+      showFeedbackAnimation({ text: "Nothing to copy", type: "info" });
       return;
     }
     try {
@@ -1507,13 +1674,18 @@ document.addEventListener("DOMContentLoaded", async function () {
     }
   }
   async function handleExtractJsEndpoints() {
-    if (!UI.payloadInput || !UI.nbrTab2) return;
+    if (
+      !UI.payloadInput || !UI.nbrTab2 || !editorListKey ||
+      isEditorLoading || UI.listTab2?.value !== editorListKey
+    ) return;
+    const listKey = editorListKey;
+    const loadId = editorLoadId;
+    const revision = editorRevision;
     const currentContent = UI.payloadInput.value;
-    UI.payloadInput.value =
-      currentContent +
-      (currentContent.trim() ? "\n" : "") +
-      "// Checking page JS...";
-    updatePayloadLineCount();
+    const isCurrentEditor = () =>
+      editorListKey === listKey && UI.listTab2?.value === listKey &&
+      editorLoadId === loadId && editorRevision === revision &&
+      UI.payloadInput.value === currentContent && !isEditorLoading;
     try {
       const [activeTab] = await chrome.tabs.query({
         active: true,
@@ -1544,9 +1716,7 @@ document.addEventListener("DOMContentLoaded", async function () {
       const response = await chrome.tabs.sendMessage(activeTab.id, {
         action: "searchPatterns",
       });
-      UI.payloadInput.value = UI.payloadInput.value
-        .replace(/\/\/ Checking page JS...\s*$/, "")
-        .trim();
+      if (!isCurrentEditor()) return;
       if (response?.success && Array.isArray(response.patternsFound)) {
         const foundData = response.patternsFound.join("\n").trim();
         if (foundData) {
@@ -1566,10 +1736,8 @@ document.addEventListener("DOMContentLoaded", async function () {
         );
       }
     } catch (error) {
+      if (!isCurrentEditor()) return;
       console.error("Error getting JS patterns:", error);
-      UI.payloadInput.value = UI.payloadInput.value
-        .replace(/\/\/ Checking page JS...\s*$/, "")
-        .trim();
       updatePayloadLineCount();
       showModal(`JS Scan Error: ${error.message}`);
     }
@@ -1600,13 +1768,18 @@ document.addEventListener("DOMContentLoaded", async function () {
       count = 0;
     }
     UI.nbrCounter.textContent = count;
+    UI.nbrCounter.hidden = count === 0;
+    document.getElementById("tabUnit").textContent = french && count === 0
+      ? "les onglets" : labelForUI(count === 1 ? "tab" : "tabs");
     const limitExceeded = count > CONSTANTS.TAB_LIMIT;
     const isReady = inputsValid && count > 0 && !limitExceeded;
     updateRunStatus({ count, inputsValid, limitExceeded });
     if (limitExceeded) {
       UI.goButton.style.display = "none";
       UI.limitButton.style.display = "inline-block";
-      UI.limitButton.textContent = `TOO MANY TABS (${count}/${CONSTANTS.TAB_LIMIT} max)`;
+      UI.limitButton.textContent = french
+        ? `Trop d’onglets (${count}/${CONSTANTS.TAB_LIMIT} max.)`
+        : `TOO MANY TABS (${count}/${CONSTANTS.TAB_LIMIT} max)`;
       UI.goButton.classList.remove("go-button-ready");
       UI.goButton.classList.add("go-button-inactive");
     } else {
@@ -1621,186 +1794,43 @@ document.addEventListener("DOMContentLoaded", async function () {
       }
     }
   }
-  async function saveCurrentOptions() {
-    if (
-      !UI.targetTab1 ||
-      !UI.listTab1 ||
-      !UI.selectModTab1 ||
-      !UI.searchengineSelect
-    )
-      return;
-    const listKeyValueToSave = UI.listTab1.value;
-    const options = {
-      Target: UI.targetTab1.value,
-      ModeV: UI.selectModTab1.value,
-      SearchEngine: UI.searchengineSelect.value,
-    };
+  async function saveCurrentOptions(toggle = false) {
+    if (replacingData || (!toggle && !UI.saveCheckbox.checked)) return;
     try {
-      const itemsToSave = { [CONSTANTS.STORAGE_KEYS.SAVE_OPTION]: options };
-      if (listKeyValueToSave !== "0") {
-        itemsToSave[CONSTANTS.STORAGE_KEYS.LIST_SAVE_TAB1] = listKeyValueToSave;
-        await setStorageData(itemsToSave);
-      } else {
-        await setStorageData({ [CONSTANTS.STORAGE_KEYS.SAVE_OPTION]: options });
-        await removeStorageData(CONSTANTS.STORAGE_KEYS.LIST_SAVE_TAB1);
-      }
-    } catch (error) {
-      console.error("Error saving options:", error);
-      showModal(`Error saving settings: ${error.message}`);
-    }
-  }
-  async function loadSavedOptions() {
-    try {
-      const data = await getStorageData([
-        CONSTANTS.STORAGE_KEYS.SAVE_OPTION,
-        CONSTANTS.STORAGE_KEYS.LIST_SAVE_TAB1,
-      ]);
-      let optionsRestored = false;
-      if (data[CONSTANTS.STORAGE_KEYS.SAVE_OPTION]) {
-        const savedOpts = data[CONSTANTS.STORAGE_KEYS.SAVE_OPTION];
-        optionsRestored = true;
-        if (UI.targetTab1 && typeof savedOpts.Target !== "undefined") {
-          UI.targetTab1.value = savedOpts.Target;
-        }
-        if (UI.selectModTab1 && typeof savedOpts.ModeV !== "undefined") {
-          selectOptionByValue(UI.selectModTab1, savedOpts.ModeV);
-        }
-        if (UI.searchengineSelect && savedOpts.SearchEngine) {
-          const exists = [...UI.searchengineSelect.options].some(
-            (opt) => opt.value === savedOpts.SearchEngine
-          );
-          if (exists) {
-            selectOptionByValue(UI.searchengineSelect, savedOpts.SearchEngine);
-          } else {
-            console.warn(
-              `Saved engine "${savedOpts.SearchEngine}" not found, defaulting.`
-            );
-            if (UI.searchengineSelect.value !== "0")
-              UI.searchengineSelect.value = "0";
-          }
-        } else if (
-          UI.searchengineSelect &&
-          UI.searchengineSelect.value !== "0"
-        ) {
-          UI.searchengineSelect.value = "0";
-        }
-      }
-      const savedListKeyTab1 = data[CONSTANTS.STORAGE_KEYS.LIST_SAVE_TAB1];
-      if (UI.listTab1 && savedListKeyTab1) {
-        selectOptionByValue(UI.listTab1, savedListKeyTab1);
-      }
-      if (!optionsRestored) {
-        console.log("No saved options found, resetting Tab 1 fields.");
-        if (UI.targetTab1) UI.targetTab1.value = "";
-        if (UI.selectModTab1) UI.selectModTab1.value = "0";
-        if (UI.searchengineSelect) UI.searchengineSelect.value = "0";
-        if (UI.listTab1) UI.listTab1.value = "0";
-        UI.selectModTab1?.dispatchEvent(new Event("change"));
-        UI.listTab1?.dispatchEvent(new Event("change"));
-      }
-    } catch (error) {
-      console.error("Error loading saved options:", error);
-      showModal(`Error loading saved settings: ${error.message}`);
-      if (UI.targetTab1) UI.targetTab1.value = "";
-      if (UI.selectModTab1) UI.selectModTab1.value = "0";
-      UI.selectModTab1.dispatchEvent(new Event("change"));
-      if (UI.searchengineSelect) UI.searchengineSelect.value = "0";
-      if (UI.listTab1) UI.listTab1.value = "0";
-      UI.listTab1.dispatchEvent(new Event("change"));
-    }
-  }
-  async function initializeSaveOptionCheckbox() {
-    const saveCheckboxKey = CONSTANTS.STORAGE_KEYS.SAVE_CHECKBOX_STATE;
-    if (!UI.saveCheckbox) return;
-    try {
-      const data = await getStorageData(saveCheckboxKey);
-      const isChecked = data[saveCheckboxKey] === true;
-      UI.saveCheckbox.checked = isChecked;
-      await loadSavedOptions();
-      UI.saveCheckbox.addEventListener("change", async function () {
-        const isNowChecked = this.checked;
-        try {
-          await setStorageData({ [saveCheckboxKey]: isNowChecked });
-          if (isNowChecked) {
-            await saveCurrentOptions();
-          } else {
-            await removeStorageData([
-              CONSTANTS.STORAGE_KEYS.SAVE_OPTION,
-              CONSTANTS.STORAGE_KEYS.LIST_SAVE_TAB1,
-            ]);
-          }
-        } catch (error) {
-          console.error("Error handling save checkbox change:", error);
-          showModal(`Error saving checkbox state: ${error.message}`);
-        }
+      await updateViewData({
+        kind: "options",
+        enabled: UI.saveCheckbox.checked,
+        toggle,
+        options: {
+          Target: UI.targetTab1.value,
+          ModeV: UI.selectModTab1.value,
+          SearchEngine: UI.searchengineSelect.value,
+        },
+        selectedList: UI.listTab1.value,
       });
     } catch (error) {
-      console.error(`Error initializing save checkbox:`, error);
-      UI.saveCheckbox.checked = false;
-      await loadSavedOptions();
+      if (toggle) UI.saveCheckbox.checked = !UI.saveCheckbox.checked;
+      showModal((french ? "Enregistrement des réglages impossible. " : "Error saving settings. ") + error.message);
     }
   }
-  async function populateSearchEngineDropdown() {
-    console.log("[populateSearchEngineDropdown] Populating engines...");
-    if (!UI.searchengineSelect) return;
-    console.log(
-      `[populateSearchEngineDropdown] BEFORE clear engine select, options: ${UI.searchengineSelect.options.length}`
-    );
-    UI.searchengineSelect.replaceChildren();
-    UI.searchengineSelect.appendChild(createDefaultOption("Search Engine"));
-    console.log(
-      `[populateSearchEngineDropdown] AFTER default engine select, options: ${UI.searchengineSelect.options.length}`
-    );
+
+  function applySavedOptions(data) {
+    const keys = CONSTANTS.STORAGE_KEYS;
+    const enabled = data[keys.SAVE_CHECKBOX_STATE] === true;
+    const saved = enabled ? data[keys.SAVE_OPTION] : null;
+    UI.saveCheckbox.checked = enabled;
+    UI.targetTab1.value = saved?.Target || "";
+    UI.selectModTab1.value = saved?.ModeV === "1" ? "1" : "0";
+    UI.targetTab1.placeholder = UI.selectModTab1.value === "1"
+      ? labelForUI("Dork with $target or $t placeholder") : "example.com";
     UI.searchengineSelect.value = "0";
-    let engineCount = 0;
-    try {
-      const data = await getStorageData([
-        CONSTANTS.STORAGE_KEYS.USER_SELECTORS,
-        CONSTANTS.STORAGE_KEYS.DEFAULT_SELECTORS,
-      ]);
-      const userConfigs = data[CONSTANTS.STORAGE_KEYS.USER_SELECTORS] || {};
-      const defaultConfigs =
-        data[CONSTANTS.STORAGE_KEYS.DEFAULT_SELECTORS] || {};
-      const allConfigs = { ...defaultConfigs, ...userConfigs };
-      const validEngines = [];
-      for (const key in allConfigs) {
-        if (Object.prototype.hasOwnProperty.call(allConfigs, key)) {
-          const config = allConfigs[key];
-          if (config && config.useInEngineSelect === true && config.baseUrl) {
-            validEngines.push({ key: key, config: config });
-          }
-        }
-      }
-      validEngines.sort(sortSearchEngines);
-      if (validEngines.length === 0) {
-        console.warn("No search engines found eligible for dropdown.");
-      } else {
-        validEngines.forEach((engineData) => {
-          let displayName = engineData.key;
-          const domainParts = engineData.key.split(".");
-          if (domainParts.length >= 2)
-            displayName = domainParts[domainParts.length - 2];
-          displayName =
-            displayName.charAt(0).toUpperCase() + displayName.slice(1);
-          const truncatedDisplayName = truncateText(displayName, 15);
-          const option = document.createElement("option");
-          option.value = engineData.key;
-          option.textContent = truncatedDisplayName;
-          option.title = engineData.key;
-          UI.searchengineSelect.appendChild(option);
-          engineCount++;
-        });
-      }
-      UI.searchengineSelect.disabled = engineCount === 0;
-      await loadSavedOptions();
-    } catch (error) {
-      console.error("Error populating search engine dropdown:", error);
-      UI.searchengineSelect.replaceChildren();
-      UI.searchengineSelect.appendChild(createDefaultOption("Error Loading"));
-      UI.searchengineSelect.disabled = true;
+    UI.listTab1.value = "0";
+    if (enabled) {
+      selectOptionByValue(UI.searchengineSelect, saved?.SearchEngine);
+      selectOptionByValue(UI.listTab1, data[keys.LIST_SAVE_TAB1]);
     }
-    console.log("[populateSearchEngineDropdown] Finished populating engines.");
   }
+
   function truncateText(text, limit) {
     if (text && text.length > limit) {
       return text.substring(0, limit) + "...";
@@ -1834,40 +1864,106 @@ document.addEventListener("DOMContentLoaded", async function () {
     }
   }
 
-  async function openFastDorkSidePanel() {
-    if (!chrome.sidePanel?.open) {
-      throw new Error("Chrome side panel is not available in this browser.");
+  function markRecoveredDrafts() {
+    const list = UI.listTab2;
+    const available = new Set([...list.options].map(option => option.value));
+    for (const [key, draft] of editorDrafts) {
+      if (draft.dirty && !available.has(key)) {
+        const option = new Option("Deleted list · " + key.slice(7), key);
+        option.dataset.deleted = "true";
+        list.add(option);
+      }
     }
-
-    const [activeTab] = await chrome.tabs.query({
-      active: true,
-      currentWindow: true,
-    });
-
-    if (typeof activeTab?.windowId === "number") {
-      await chrome.sidePanel.open({ windowId: activeTab.windowId });
-      return;
+    for (const option of list.options) {
+      const dirty = editorDrafts.get(option.value)?.dirty;
+      if (dirty && !option.dataset.draft) {
+        option.dataset.draft = "true";
+        if (!UI.editorListName) option.textContent += " · Draft";
+      } else if (!dirty && option.dataset.draft) {
+        delete option.dataset.draft;
+        if (!UI.editorListName) option.textContent = option.textContent.replace(/ · Draft$/, "");
+      }
     }
-
-    if (typeof activeTab?.id === "number") {
-      await chrome.sidePanel.open({ tabId: activeTab.id });
-      return;
-    }
-
-    throw new Error("Could not find the current Chrome window.");
   }
 
-  async function loadSidePanelPreference() {
-    if (!UI.sidePanelToggle) return;
+  async function setupSessionDrafts() {
+    const warning = document.getElementById("draftWarning");
+    const warn = () => {
+      warning.textContent = labelForUI("Could not keep drafts for this session. Save or copy your edits before closing.");
+      warning.hidden = false;
+    };
     try {
-      const data = await getStorageData(CONSTANTS.STORAGE_KEYS.SIDE_PANEL_ENABLED);
-      const enabled = Boolean(data[CONSTANTS.STORAGE_KEYS.SIDE_PANEL_ENABLED]);
-      setSidePanelToggleState(enabled);
-      await setSidePanelActionBehavior(enabled);
-    } catch (error) {
-      console.warn("Could not load side panel preference:", error);
-      setSidePanelToggleState(false);
+      // A popup and a side panel can edit the same list independently.
+      // Ordinary extension tabs already have independent in-memory editors.
+      if (await chrome.tabs.getCurrent()) return;
+      const { id } = await chrome.windows.getCurrent();
+      const type = document.documentElement.classList.contains("fastdork-popup") ? "popup" : "panel";
+      draftPrefix = "editorDraft-" + type + "-" + id + "-";
+      const stored = await chrome.storage.session.get(null);
+      for (const [key, saved] of Object.entries(stored)) {
+        if (!key.startsWith(draftPrefix) || saved?.resetRevision !== viewRevision ||
+            typeof saved.value !== "string" || !Array.isArray(saved.items)) continue;
+        const listKey = key.slice(draftPrefix.length);
+        const snapshot = { items: saved.items, revision: saved.revision };
+        editorDrafts.set(listKey, {
+          value: saved.value, savedValue: saved.items.filter(Boolean).join("\n"), snapshot, dirty: true,
+        });
+      }
+      markRecoveredDrafts();
+    } catch {
+      warn();
     }
+    editorDrafts.onChange = (listKey) => {
+      markRecoveredDrafts();
+      if (!draftPrefix) return;
+      const draft = editorDrafts.get(listKey);
+      updateViewData({
+        kind: "draft", key: draftPrefix + listKey,
+        draft: draft?.dirty ? {
+          value: draft.value, revision: draft.snapshot.revision, items: draft.snapshot.items,
+        } : null,
+      }).catch(warn);
+    };
+  }
+
+  function discardSelectedDraft() {
+    const key = editorListKey;
+    const revision = editorRevision;
+    if (!editorDrafts.get(key)?.dirty || isEditorSaving || isEditorLoading) return;
+    setupConfirmationModal("Discard the edits to this list and return to the saved version?", async () => {
+      hideModal();
+      if (editorRevision !== revision || key !== editorListKey) return;
+      try {
+        const snapshot = await sendListRequest("getListSnapshot", key);
+        if (editorRevision !== revision || key !== editorListKey) return;
+        if (snapshot.exists) {
+          await loadSelectedDorkListContent({ replaceDraft: true });
+        } else {
+          editorDrafts.delete(key);
+          editorDrafts.onChange?.(key);
+          editorListKey = null;
+          UI.listTab2.selectedOptions[0]?.remove();
+          UI.listTab2.value = "0";
+          await loadSelectedDorkListContent();
+        }
+      } catch {
+        showModal("Could not check the saved version. Your draft has been kept.");
+      }
+    }, "Discard draft");
+  }
+
+  async function loadViewData() {
+    // Read after any queued reset/restore cleanup. Do not fire change handlers
+    // while repopulating controls from storage.
+    const response = await chrome.runtime.sendMessage({ action: "getViewData" });
+    if (!response?.success) throw new Error(response?.error || "Could not load preferences.");
+    viewRevision = response.revision;
+    const enabled = response.preferences.sidePanelEnabled === true;
+    setSidePanelToggleState(enabled);
+    await setSidePanelActionBehavior(enabled);
+    await Promise.all([loadAndPopulateLists(), populateSearchEngineDropdown()]);
+    applySavedOptions(response.preferences);
+    await updateDorkCounter(UI.listTab1.value);
   }
 
   async function handleSidePanelToggleChange() {
@@ -1876,71 +1972,79 @@ document.addEventListener("DOMContentLoaded", async function () {
     setSidePanelToggleState(enabled);
 
     try {
-      await setStorageData({
-        [CONSTANTS.STORAGE_KEYS.SIDE_PANEL_ENABLED]: enabled,
-      });
+      const { id: windowId } = await chrome.windows.getCurrent();
+      await updateViewData({ kind: "panel", enabled, windowId });
       await setSidePanelActionBehavior(enabled);
-
       if (enabled) {
-        await openFastDorkSidePanel();
-        showSuccessAnimation("Side panel enabled");
+        // The worker opens the local editor if the browser cannot display a panel.
+        await chrome.sidePanel?.open?.({ windowId }).catch(error => {
+          console.warn("Side panel unavailable:", error.message);
+        });
       } else {
         showSuccessAnimation("Side panel disabled");
       }
     } catch (error) {
       console.error("Could not update side panel setting:", error);
-      await setStorageData({
-        [CONSTANTS.STORAGE_KEYS.SIDE_PANEL_ENABLED]: false,
-      }).catch(() => {});
+      await updateViewData({ kind: "panel", enabled: false }).catch(() => {});
       await setSidePanelActionBehavior(false);
       setSidePanelToggleState(false);
       showModal(error.message || "Could not open the side panel.");
     }
   }
 
+  async function refreshReplacedData() {
+    hideDorkOptionsModal();
+    hideModal();
+    resetEditorDrafts();
+    applySavedOptions({});
+    UI.listNameInput.value = "";
+    UI.library?.finish();
+    UI.isDorkList.checked = true;
+    UI.autoImportCheckbox.checked = false;
+    UI.delaySelect.value = "500";
+    UI.listTab2.value = "0";
+    document.getElementById("draftWarning").hidden = true;
+    document.getElementById("backupDataStatus").hidden = true;
+    updatePayloadLineCount();
+    setPayloadUpdatedAtText("");
+    hideErrorTab1();
+    await loadViewData();
+    if (UI.siteSettingsContainer?.style.display === "block") {
+      await loadAndDisplayUserSiteSelectors();
+    }
+    await initializeImportButtonLogic(false);
+  }
+
   async function handleResetAllData() {
-    const messageText = `Are you sure you want to reset ALL data (lists, settings, custom site configs) to defaults? This cannot be undone.`;
     setupConfirmationModal(
-      messageText,
+      "Reset FastDork? All lists and settings return to defaults. Unsaved drafts in every FastDork window will be lost.",
       async () => {
-        hideModal();
+        if (replacingData) return;
+        if (isEditorSaving) {
+          showModal("Wait for the current list save to finish before resetting data.");
+          return;
+        }
+        replacingData = true;
+        let committed = false;
         try {
-          console.log("Starting data reset...");
-          const response = await chrome.runtime.sendMessage({
-            action: "resetDefaultLists",
+          const result = await chrome.runtime.sendMessage({
+            action: "resetDefaultLists", expectedResetRevision: viewRevision,
           });
-          if (response?.success) {
-            console.log("Background script confirmed successful reset.");
-          } else {
-            throw new Error(
-              response?.error || "Background script failed to reset data."
-            );
-          }
-          console.log("Reset successful, refreshing UI...");
-          await loadAndPopulateLists();
-          resetDorkListSelections();
-          await removeStorageData(CONSTANTS.STORAGE_KEYS.SIDE_PANEL_ENABLED);
-          await setSidePanelActionBehavior(false);
-          setSidePanelToggleState(false);
-          if (UI.targetTab1) UI.targetTab1.value = "";
-          if (UI.selectModTab1) UI.selectModTab1.value = "0";
-          await populateSearchEngineDropdown();
-          if (UI.siteSettingsContainer?.style.display === "block") {
-            await loadAndDisplayUserSiteSelectors();
-          }
+          if (!result?.success) throw new Error(result?.error || "Could not reset data.");
+          committed = true;
+          await refreshReplacedData();
           showModal("Reset complete! Default lists and settings restored.");
-          console.log("UI refreshed after reset.");
         } catch (error) {
-          console.error("Error during reset:", error);
-          showModal(`Error performing reset: ${error.message}`);
+          showModal(committed ? "Data reset. Reopen FastDork to refresh this view."
+            : (french ? "Réinitialisation impossible. " : "Could not reset data. ") + error.message);
+        } finally {
+          replacingData = false;
         }
       },
-      () => {
-        console.log("Reset cancelled by user.");
-        hideModal();
-      }
+      "Reset all data"
     );
   }
+
   async function loadSiteConfigs() {
     try {
       const data = await getStorageData([
@@ -1953,7 +2057,8 @@ document.addEventListener("DOMContentLoaded", async function () {
       return { ...defaultConfigs, ...userConfigs };
     } catch (error) {
       console.error("Error loading site configs:", error);
-      showModal(`Error loading site configurations: ${error.message}`);
+      showModal(french ? `Impossible de charger les réglages des sites. ${error.message}`
+        : `Error loading site configurations: ${error.message}`);
       return {};
     }
   }
@@ -1974,7 +2079,7 @@ document.addEventListener("DOMContentLoaded", async function () {
 
   function sendStopAutoImportRequest() {
     console.log("[Auto Import Stop] Sending stop request.");
-    showSuccessAnimation("Stopping Import...", ".sucessCheck");
+    showFeedbackAnimation({ text: "Stopping Import...", type: "info" });
     chrome.runtime.sendMessage({ action: "stopAutoImport" }, (response) => {
       if (chrome.runtime.lastError) {
         console.error(
@@ -2105,11 +2210,11 @@ document.addEventListener("DOMContentLoaded", async function () {
     if (domainParts.length >= 2)
       simpleName = domainParts[domainParts.length - 2];
     simpleName = simpleName.charAt(0).toUpperCase() + simpleName.slice(1);
-    const buttonText = `Import from ${simpleName}`;
+    const buttonText = french ? `Importer de ${simpleName}` : `Import from ${simpleName}`;
     const truncatedText = truncateText(buttonText, 34);
 
     UI.importBtn.textContent = truncatedText;
-    UI.importBtn.title = `Import data using "${domainKey}" configuration`;
+    UI.importBtn.title = french ? `Importer les données de ${domainKey}` : `Import data using "${domainKey}" configuration`;
     UI.importBtn.dataset.contextKey = domainKey;
 
     if (allowListSelectionChange) {
@@ -2217,6 +2322,8 @@ document.addEventListener("DOMContentLoaded", async function () {
   }
   function showDorkList({ focusTextarea = true } = {}) {
     console.log(`[FastDork.js] showDorkList() called.`);
+    rememberEditorDraft();
+    if (editorDrafts.get(editorListKey)?.dirty || isEditorLoading) return;
 
     const tabs = document.querySelectorAll("#icetab-container > .icetab");
     const tabContents = document.querySelectorAll(
@@ -2237,6 +2344,7 @@ document.addEventListener("DOMContentLoaded", async function () {
     tabContents.forEach((content) => content.classList.remove("tab-active"));
     tabs[targetIndex]?.classList.add("current-tab");
     tabContents[targetIndex]?.classList.add("tab-active");
+    syncTabAccessibility();
     syncActiveTabHeight();
     if (focusTextarea) {
       setTimeout(() => {
@@ -2273,10 +2381,6 @@ document.addEventListener("DOMContentLoaded", async function () {
         const isUser = userConfigs.hasOwnProperty(domain);
         const isDefault = defaultConfigs.hasOwnProperty(domain);
         const config = allConfigs[domain];
-        let statusText = "";
-        if (isUser && !isDefault) statusText = " (Custom)";
-        else if (isUser && isDefault) statusText = " (Overridden)";
-        else if (!isUser && isDefault) statusText = " (Default)";
         const listItem = document.createElement("li");
         listItem.className = "site-config-item";
         const nameSpan = document.createElement("span");
@@ -2284,18 +2388,22 @@ document.addEventListener("DOMContentLoaded", async function () {
         if (isUser) nameSpan.classList.add("is-user-config");
         if (!isUser && isDefault) nameSpan.classList.add("is-default-config");
         const truncatedDisplayDomain = truncateText(domain, 18);
-        nameSpan.textContent = `${truncatedDisplayDomain}${statusText}`;
-        nameSpan.title = `Domain: ${domain}\nStatus: ${
-          statusText.trim().replace(/[()]/g, "") || "Default"
-        }\nType: ${
-          config.useInEngineSelect ? "Search Engine" : "Importer/Other"
-        }`;
+        nameSpan.textContent = truncatedDisplayDomain;
+        const badge = document.createElement("span");
+        const status = isUser ? (isDefault ? "Overridden" : "Custom") : "Default";
+        badge.className = "site-kind";
+        badge.dataset.kind = status.toLowerCase();
+        badge.textContent = document.documentElement.lang === "fr"
+          ? { Custom: "Perso", Default: "Défaut", Overridden: "Modifié" }[status] : status;
+        nameSpan.title = french
+          ? `${domain} · ${badge.textContent} · ${config.useInEngineSelect ? "Moteur de recherche" : "Import ou autre"}`
+          : `Domain: ${domain}\nStatus: ${status}\nType: ${config.useInEngineSelect ? "Search Engine" : "Importer/Other"}`;
         const buttonDiv = document.createElement("div");
         buttonDiv.className = "site-config-buttons";
         const editButton = document.createElement("button");
-        editButton.textContent = "Edit";
+        editButton.textContent = labelForUI("Edit");
         editButton.className = "xs";
-        editButton.title = `Edit configuration for ${domain}`;
+        editButton.title = french ? `Modifier les réglages de ${domain}` : `Edit configuration for ${domain}`;
         editButton.addEventListener("click", (e) => {
           e.stopPropagation();
           const configPageUrl = chrome.runtime.getURL(
@@ -2306,11 +2414,11 @@ document.addEventListener("DOMContentLoaded", async function () {
         buttonDiv.appendChild(editButton);
         if (isUser) {
           const deleteButton = document.createElement("button");
-          deleteButton.textContent = isDefault ? "Reset" : "Delete";
+          deleteButton.textContent = labelForUI(isDefault ? "Reset" : "Delete");
           deleteButton.className = "xs danger-button";
           deleteButton.title = isDefault
-            ? `Reset ${domain} to default settings`
-            : `Delete custom ${domain} configuration`;
+            ? (french ? `Réinitialiser les réglages de ${domain}` : `Reset ${domain} to default settings`)
+            : (french ? `Supprimer les réglages de ${domain}` : `Delete custom ${domain} configuration`);
           deleteButton.addEventListener("click", (e) => {
             e.stopPropagation();
             handleDeleteSiteSelector(domain);
@@ -2318,6 +2426,7 @@ document.addEventListener("DOMContentLoaded", async function () {
           buttonDiv.appendChild(deleteButton);
         }
         listItem.appendChild(nameSpan);
+        listItem.appendChild(badge);
         listItem.appendChild(buttonDiv);
         UI.siteSettingsListContainer.appendChild(listItem);
       });
@@ -2331,15 +2440,17 @@ document.addEventListener("DOMContentLoaded", async function () {
   function setSiteSettingsListMessage(message) {
     if (!UI.siteSettingsListContainer) return;
     const listItem = document.createElement("li");
-    listItem.textContent = message;
+    listItem.textContent = labelForUI(message);
     UI.siteSettingsListContainer.replaceChildren(listItem);
   }
   async function handleDeleteSiteSelector(domainToDelete) {
+    const useFrench = globalThis.document?.documentElement?.lang === "fr";
     hideModal();
     try {
       const data = await getStorageData([
         CONSTANTS.STORAGE_KEYS.USER_SELECTORS,
         CONSTANTS.STORAGE_KEYS.DEFAULT_SELECTORS,
+        "dataResetRevision",
       ]);
       const userConfigs = data[CONSTANTS.STORAGE_KEYS.USER_SELECTORS] || {};
       const defaultConfigs =
@@ -2354,25 +2465,45 @@ document.addEventListener("DOMContentLoaded", async function () {
       }
       let confirmMessage = "";
       let action = isDefault ? "reset" : "delete";
-      confirmMessage =
-        action === "reset"
-          ? `Are you sure you want to remove your custom settings for "${domainToDelete}" and reset it to the default configuration?`
+      if (action === "reset") {
+        confirmMessage = useFrench
+          ? `Supprimer les réglages personnalisés de « ${domainToDelete} » et rétablir les valeurs par défaut ?`
+          : `Are you sure you want to remove your custom settings for "${domainToDelete}" and reset it to the default configuration?`;
+      } else {
+        confirmMessage = useFrench
+          ? `Supprimer définitivement les réglages personnalisés de « ${domainToDelete} » ?`
           : `Are you sure you want to permanently delete the custom configuration for "${domainToDelete}"? This cannot be undone.`;
+      }
       setupConfirmationModal(
         confirmMessage,
         async () => {
           hideModal();
           try {
-            delete userConfigs[domainToDelete];
-            await setStorageData({
-              [CONSTANTS.STORAGE_KEYS.USER_SELECTORS]: userConfigs,
+            const response = await chrome.runtime.sendMessage({
+              action: "mutateSiteConfiguration",
+              domain: domainToDelete,
+              operation: "delete",
+              expectedUserConfig: userConfigs[domainToDelete],
+              expectedDefaultConfig: isDefault ? defaultConfigs[domainToDelete] : null,
+              expectedResetRevision: data.dataResetRevision ?? null,
             });
+            if (!response?.success) {
+              if (response?.code === "SITE_CONFIG_CONFLICT") {
+                await loadAndDisplayUserSiteSelectors();
+                showModal(
+                  "This site's settings changed in another view. Nothing was deleted. " +
+                  "Review the current configuration before trying again."
+                );
+                return;
+              }
+              throw new Error(response?.error || "Could not update the configuration.");
+            }
             showSuccessAnimation(
               action === "reset" ? "Config Reset!" : "Config Deleted!"
             );
             await loadAndDisplayUserSiteSelectors();
             await populateSearchEngineDropdown();
-            initializeImportButtonLogic();
+            initializeImportButtonLogic(false);
           } catch (error) {
             console.error(
               `Error ${action}ting config ${domainToDelete}:`,
@@ -2383,10 +2514,7 @@ document.addEventListener("DOMContentLoaded", async function () {
             );
           }
         },
-        () => {
-          console.log(`${action} cancelled for ${domainToDelete}.`);
-          hideModal();
-        }
+        action === "reset" ? "Reset site" : "Delete site"
       );
     } catch (error) {
       console.error(
@@ -2398,6 +2526,14 @@ document.addEventListener("DOMContentLoaded", async function () {
   }
 
   async function applyImportStatus(message, source = "updateImportStatus") {
+    if (Object.hasOwn(message, "abandonedImport") || message.isImporting) {
+      const reason = message.abandonedImport?.reason;
+      for (const notice of document.querySelectorAll(".import-interruption")) {
+        const text = reason ? (french ? `Import interrompu. ${reason}` : `Import stopped. ${reason}`) : "";
+        if (notice.textContent !== text) notice.textContent = text;
+        notice.hidden = !reason;
+      }
+    }
     console.log(
       `[applyImportStatus:${source}] isImporting=${message.isImporting}, isPaused=${message.isPaused}, activeListKey=${message.activeListKey}`
     );
@@ -2483,6 +2619,7 @@ document.addEventListener("DOMContentLoaded", async function () {
           pausedTabId: state.pausedTabId,
           captchaReason: state.captchaReason,
           activeListKey: state.activeListKey,
+          abandonedImport: state.abandonedImport,
         },
         source
       );
@@ -2494,22 +2631,20 @@ document.addEventListener("DOMContentLoaded", async function () {
     }
   }
 
-  function formatImportActivityMessage(count, duplicateCount, prefix = "") {
-    const importedCount = Number(count) || 0;
-    const alreadyImportedCount = Number(duplicateCount) || 0;
-    const detail =
-      importedCount > 0
-        ? `+${importedCount} imported`
-        : alreadyImportedCount > 0
-        ? "0 imported - already in the list"
-        : "0 imported";
-    return prefix ? `${prefix} · ${detail}` : detail;
+  function showImportStatus(text) {
+    const inEditor = UI.editorImportStatus.closest(".tab-active");
+    showSuccessAnimation(text, inEditor ? "#editor-import-status" : ".sucessCheck");
   }
 
-  async function consumeLastImportActivity(
-    source = "popup",
-    { prefix = "" } = {}
-  ) {
+  function showImportCount(count, duplicateCount) {
+    if (count > 0) {
+      showImportStatus(french ? `${count} ${count === 1 ? "ajout" : "ajouts"}` : `${count} imported`);
+    } else {
+      showImportStatus(duplicateCount > 0 ? "Already in list" : "0 imported");
+    }
+  }
+
+  async function consumeLastImportActivity(source = "popup") {
     try {
       const response = await chrome.runtime.sendMessage({
         action: "consumeLastImportActivity",
@@ -2539,10 +2674,7 @@ document.addEventListener("DOMContentLoaded", async function () {
       if (!selected) {
         showDorkList({ focusTextarea: false });
       }
-      showSuccessAnimation(
-        formatImportActivityMessage(count, duplicateCount, prefix),
-        ".sucessCheck"
-      );
+      showImportCount(count, duplicateCount);
       return true;
     } catch (error) {
       console.warn(
@@ -2553,11 +2685,18 @@ document.addEventListener("DOMContentLoaded", async function () {
     }
   }
 
-  function setupExtensionMessageListener() {
+  function setupExtensionMessageListener(panelWindowId) {
     chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-      console.log(`[${Date.now()}] Popup received message:`, message);
+      // Other open views receive backup messages too. Never log their contents.
       let isAsync = false;
 
+      if (message.action === "isPanelVisible") {
+        if (sender.id === chrome.runtime.id && panelWindowId === message.windowId &&
+            window.innerWidth > 0 && window.innerHeight > 0 && !document.hidden) {
+          sendResponse(true);
+        }
+        return false;
+      }
       if (message.action === "updateImportStatus") {
         applyImportStatus(message, "message").catch((error) => {
           console.warn("[Msg Listener updateImportStatus] Failed:", error);
@@ -2585,7 +2724,7 @@ document.addEventListener("DOMContentLoaded", async function () {
         isCurrentlyAutoImporting = true;
         setManualImportButtonState(true, false);
         hideModal(UI.settingsModal);
-        showSuccessAnimation("Resuming Import...", ".sucessCheck");
+        showFeedbackAnimation({ text: "Resuming Import...", type: "info" });
         return false;
       }
       else if (message.type === "IMPORT_STOPPED") {
@@ -2625,25 +2764,12 @@ document.addEventListener("DOMContentLoaded", async function () {
             });
           }
           if (count > 0 || duplicateCount > 0) {
-            showSuccessAnimation(
-              formatImportActivityMessage(
-                count,
-                duplicateCount,
-                "Manual import complete"
-              ),
-              ".sucessCheck"
-            );
+            showImportCount(count, duplicateCount);
             await chrome.storage.session.remove(LAST_IMPORT_ACTIVITY_KEY);
           } else {
-            const replayedImportActivity = await consumeLastImportActivity(
-              "manual-import-saved",
-              { prefix: "Manual import complete" }
-            );
+            const replayedImportActivity = await consumeLastImportActivity("manual-import-saved");
             if (!replayedImportActivity) {
-              showSuccessAnimation(
-                "Manual import complete · 0 imported",
-                ".sucessCheck"
-              );
+              showImportStatus("0 imported");
             }
           }
           await chrome.storage.session.remove([
@@ -2664,12 +2790,7 @@ document.addEventListener("DOMContentLoaded", async function () {
             });
           }
           if (count > 0 || duplicateCount > 0) {
-            showSuccessAnimation(
-              count > 0
-                ? `+${count} imported`
-                : "0 imported - already in the list",
-              ".sucessCheck"
-            );
+            showImportCount(count, duplicateCount);
             await chrome.storage.session.remove(LAST_IMPORT_ACTIVITY_KEY);
           }
         })();
@@ -2693,7 +2814,7 @@ document.addEventListener("DOMContentLoaded", async function () {
             "show-import-success"
           );
           if (!replayedImportActivity) {
-            showSuccessAnimation("Auto-import complete", ".sucessCheck");
+            showImportStatus("Auto-import complete");
           }
           await initializeImportButtonLogic(true);
           await chrome.storage.session.remove([
@@ -2702,12 +2823,24 @@ document.addEventListener("DOMContentLoaded", async function () {
           ]);
         })();
         return false;
+      } else if (message.action === "backupListsAdded") {
+        if (sender.id !== chrome.runtime.id || sender.tab || replacingData) return false;
+        loadAndPopulateLists(true)
+          .catch(() => showModal("Lists added. Reopen FastDork to refresh this view."));
+        return false;
+      } else if (message.action === "localDataReplaced") {
+        if (sender.id !== chrome.runtime.id || sender.tab || replacingData || message.revision === viewRevision) return false;
+        replacingData = true;
+        refreshReplacedData()
+          .catch(() => showModal("Data changed. Reopen FastDork to refresh this view."))
+          .finally(() => { replacingData = false; });
+        return false;
       } else if (message.action === "configChanged") {
         (async () => {
-          await loadAndPopulateLists();
           await populateSearchEngineDropdown();
-          await loadAndDisplayUserSiteSelectors();
-          await initializeImportButtonLogic(true);
+          await updateDorkCounter(UI.listTab1.value);
+          if (UI.siteSettingsContainer?.style.display === "block") await loadAndDisplayUserSiteSelectors();
+          await initializeImportButtonLogic(false);
         })();
         return false;
       }
@@ -2741,12 +2874,25 @@ document.addEventListener("DOMContentLoaded", async function () {
     console.log("--- FastDork Initializing START ---");
     updateDisplayedVersion();
     setupTabStructure();
-    await loadSidePanelPreference();
-    await loadAndPopulateLists();
-    await loadAndPopulateEngines();
-    await initializeSaveOptionCheckbox();
-    setupEventListeners(); // Setup listeners FIRST
-    setupExtensionMessageListener();
+    await loadViewData();
+    await setupSessionDrafts();
+    setupEventListeners();
+    const editorTab = await chrome.tabs.getCurrent();
+    const isPanel = !editorTab && !document.documentElement.classList.contains("fastdork-popup");
+    setupExtensionMessageListener(isPanel ? (await chrome.windows.getCurrent()).id : null);
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area === "local" && changes.sidePanelEnabled) {
+        setSidePanelToggleState(changes.sidePanelEnabled.newValue === true);
+      }
+      if (area === "local" && changes.saveTargetCheckboxState &&
+          changes.saveTargetCheckboxState.newValue !== true) UI.saveCheckbox.checked = false;
+    });
+    // A standalone tab is a local editor, independent from the popup and panel.
+    if (editorTab) {
+      document.title = labelForUI("FastDork · List editor");
+      showDorkList({ focusTextarea: false });
+      return;
+    }
     console.log("[Initialize] Core UI loaded and listeners set.");
     let initialSwitchDone = false;
     let processedFinishedState = false;
@@ -2779,7 +2925,7 @@ document.addEventListener("DOMContentLoaded", async function () {
           "auto-complete"
         );
         if (!replayedImportActivity) {
-          showSuccessAnimation("Auto-import complete", ".sucessCheck");
+          showImportStatus("Auto-import complete");
         }
         await chrome.storage.session.remove([
           IMPORT_JUST_FINISHED_KEY,
@@ -2815,15 +2961,9 @@ document.addEventListener("DOMContentLoaded", async function () {
             scrollPayloadToBottom();
           }
           showDorkList();
-          const replayedImportActivity = await consumeLastImportActivity(
-            "manual-complete",
-            { prefix: "Manual import complete" }
-          );
+          const replayedImportActivity = await consumeLastImportActivity("manual-complete");
           if (!replayedImportActivity) {
-            showSuccessAnimation(
-              "Manual import complete · 0 imported",
-              ".sucessCheck"
-            );
+            showImportStatus("0 imported");
           }
           await chrome.storage.session.remove([
             MANUAL_IMPORT_JUST_FINISHED_KEY,
@@ -2881,14 +3021,18 @@ document.addEventListener("DOMContentLoaded", async function () {
   function setupEventListeners() {
     console.log("[setupEventListeners] Setting up standard UI listeners...");
     UI.goButton?.addEventListener("click", handleGoButtonClick);
+    UI.saveCheckbox.addEventListener("change", () => saveCurrentOptions(true));
+    document.getElementById("restoreDataButton").addEventListener("click", () =>
+      chrome.tabs.create({ url: chrome.runtime.getURL("restore.html") }));
+    UI.discardDraft.addEventListener("click", discardSelectedDraft);
     UI.selectModTab1?.addEventListener("change", async () => {
       hideErrorTab1();
       await updateDorkCounter(UI.listTab1?.value);
       if (UI.targetTab1) {
         UI.targetTab1.placeholder =
           UI.selectModTab1.value === "1"
-            ? "Dork with $target or $t placeholder"
-            : "Target (e.g., example.com)";
+            ? labelForUI("Dork with $target or $t placeholder")
+            : "example.com";
       }
       if (UI.saveCheckbox?.checked) await saveCurrentOptions();
     });
@@ -2925,30 +3069,28 @@ document.addEventListener("DOMContentLoaded", async function () {
       .getElementById("links")
       ?.addEventListener("click", handleExtractJsEndpoints);
     UI.listTab2?.addEventListener("change", () => {
+      UI.editorImportStatus.textContent = "";
       console.log("[listTab2 change listener] Fired.");
       hideErrorTab1();
       hideModal();
       loadSelectedDorkListContent();
     });
-    UI.payloadInput?.addEventListener("input", updatePayloadLineCount);
+    function onEditorInput() {
+      rememberEditorDraft();
+      updatePayloadLineCount();
+    }
+    UI.editorTools = globalThis.FastDorkEditor.bind(UI, {
+      currentDraft: () => !isEditorLoading && UI.listTab2.value === editorListKey
+        ? editorDrafts.get(editorListKey) : null,
+      onEdit: onEditorInput, syncScroll: syncPayloadLineNumbersScroll,
+    });
+    UI.payloadInput?.addEventListener("input", onEditorInput);
     UI.payloadInput?.addEventListener("scroll", syncPayloadLineNumbersScroll);
-    UI.payloadInput?.addEventListener("focusout", removeEmptyPayloadLines);
+    UI.payloadInput?.addEventListener("focusout", event => {
+      if (!event.relatedTarget?.closest?.(".editor-tools, .editor-toolbar")) removeEmptyPayloadLines();
+    });
     updatePayloadLineCount();
     updatePayloadUpdatedAt();
-    UI.expandPayloadIcon?.addEventListener("click", () => {
-      const textarea = UI.payloadInput;
-      if (textarea) {
-        textarea.classList.toggle("expanded");
-        UI.expandPayloadIcon.textContent = textarea.classList.contains(
-          "expanded"
-        )
-          ? "Collapse"
-          : "Expand";
-        UI.expandPayloadIcon.title = textarea.classList.contains("expanded")
-          ? "Collapse Textarea"
-          : "Expand Textarea";
-      }
-    });
     UI.settingsGithubLink?.addEventListener("click", () =>
       chrome.tabs.create({ url: "https://github.com/SKVNDR/FastDork" })
     );
@@ -2967,6 +3109,8 @@ document.addEventListener("DOMContentLoaded", async function () {
         UI.listSettingsContainer.style.display = "block";
       hideModal();
       syncActiveTabHeight();
+      UI.library.open();
+      UI.listSettingsContainer.querySelector(".back-settings").focus();
     });
     UI.btnGoToSiteSettings?.addEventListener("click", async () => {
       if (UI.initialSettingsView) UI.initialSettingsView.style.display = "none";
@@ -2975,27 +3119,44 @@ document.addEventListener("DOMContentLoaded", async function () {
       if (UI.siteSettingsContainer)
         UI.siteSettingsContainer.style.display = "block";
       hideModal();
+      UI.siteSettingsContainer.querySelector(".back-settings").focus();
       await loadAndDisplayUserSiteSelectors();
       syncActiveTabHeight();
     });
-    UI.createListBtn?.addEventListener("click", createDorkList);
-    UI.deleteListBtn?.addEventListener("click", deleteDorkList);
-    UI.listNameInput?.addEventListener("input", () => hideModal());
-    UI.listDelDropdown?.addEventListener("change", () => hideModal());
-    document
-      .getElementById("category-info-icon")
-      ?.addEventListener("click", showListCategoryHelpModal);
-    document.getElementById("save-info-icon")?.addEventListener("click", (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      showSaveOptionHelpModal();
+    UI.library = createLibraryView({
+      create: createDorkList, remove: deleteDorkList, request: sendListRequest,
+      validate: validateListName, report: showModal, notify: showSuccessAnimation,
+      hasDraft: key => editorDrafts.get(key)?.dirty,
+      refresh: () => loadAndPopulateLists(true),
+      async renamed(oldKey, newKey) {
+        const active = editorListKey === oldKey && !editorDrafts.get(oldKey)?.dirty;
+        const remembered = [UI.listTab1, UI.autoImportResultList].filter(field => field?.value === oldKey);
+        if (active) {
+          editorListKey = null;
+          editorDrafts.delete(oldKey);
+        }
+        await loadAndPopulateLists(true);
+        for (const field of remembered) selectOptionByValue(field, newKey);
+        if (active && selectOptionByValue(UI.listTab2, newKey)) await loadSelectedDorkListContent();
+      },
     });
+    setupAppearance(() => isEditorLoading || isEditorSaving || [...editorDrafts.values()].some(draft => draft.dirty) ||
+      (UI.targetTab1.value.trim() && !UI.saveCheckbox.checked));
+    for (const back of document.querySelectorAll(".back-settings")) {
+      back.addEventListener("click", () => {
+        const opener = UI.listSettingsContainer.contains(back)
+          ? UI.btnGoToListSettings : UI.btnGoToSiteSettings;
+        resetSettingsTabView();
+        opener?.focus();
+      });
+    }
     UI.btnAddSiteConfig?.addEventListener("click", () => {
       const configPageUrl = chrome.runtime.getURL("siteconfig.html");
       chrome.tabs.create({ url: configPageUrl, active: true });
     });
     UI.dorkOptionsProceed?.addEventListener("click", handleProceedDorkOptions);
     UI.dorkOptionsCancel?.addEventListener("click", hideDorkOptionsModal);
+    document.getElementById("closeTabSettings")?.addEventListener("click", hideDorkOptionsModal);
     UI.autoImportCheckbox?.addEventListener(
       "change",
       validateDorkOptionsModal
@@ -3057,7 +3218,7 @@ document.addEventListener("DOMContentLoaded", async function () {
       removeAutoImportStopClickListener();
       UI.importBtn.style.display = "none";
       UI.resumeImportBtn.style.display = "inline-block";
-      UI.resumeImportBtn.textContent = "Resume Import";
+      UI.resumeImportBtn.textContent = labelForUI("Resume Import");
       UI.resumeImportBtn.disabled = false;
       UI.resumeImportBtn.title =
         "CAPTCHA detected. Solve it in the relevant tab, then click here to resume.";
@@ -3066,9 +3227,9 @@ document.addEventListener("DOMContentLoaded", async function () {
     } else if (isImportActive) {
       UI.importBtn.style.display = "inline-block";
       UI.resumeImportBtn.style.display = "none";
-      UI.importBtn.textContent = "Stop Auto Import";
+      UI.importBtn.textContent = labelForUI("Stop Auto Import");
       UI.importBtn.classList.add("import-button-disabled");
-      UI.importBtn.title = "Auto-import is running. Click to stop.";
+      UI.importBtn.title = labelForUI("Auto-import is running. Click to stop.");
       ensureAutoImportStopClickListener();
       isCurrentlyAutoImporting = true;
       isImportPaused = false;
@@ -3086,8 +3247,8 @@ document.addEventListener("DOMContentLoaded", async function () {
         if (domainParts.length >= 2)
           simpleName = domainParts[domainParts.length - 2];
         simpleName = simpleName.charAt(0).toUpperCase() + simpleName.slice(1);
-        originalText = `Import from ${simpleName}`;
-        originalTitle = `Import data using "${contextKey}" configuration`;
+        originalText = french ? `Importer de ${simpleName}` : `Import from ${simpleName}`;
+        originalTitle = french ? `Importer les données de ${contextKey}` : `Import data using "${contextKey}" configuration`;
 
         UI.importBtn.textContent = truncateText(originalText, 34);
         UI.importBtn.title = originalTitle;
@@ -3095,13 +3256,17 @@ document.addEventListener("DOMContentLoaded", async function () {
         UI.importBtn.classList.remove("import-button-disabled");
       } else {
         UI.importBtn.style.display = "none";
-        UI.importBtn.textContent = "Import";
+        UI.importBtn.textContent = labelForUI("Import");
         UI.importBtn.title = "";
         UI.importBtn.classList.remove("import-button-disabled");
       }
     }
   }
-  await initialize();
+  try {
+    await initialize();
+  } catch (error) {
+    showModal("Could not open FastDork. Reopen the extension to retry. " + error.message);
+  }
   console.log("--- FastDork.js: DOMContentLoaded END ---");
 
   async function saveImportListPreference() {
@@ -3120,7 +3285,7 @@ document.addEventListener("DOMContentLoaded", async function () {
     if (selectedListKey && selectedListKey !== "0") {
       const storageLookupKey = `tab2Save-${domainKey}`;
       try {
-        await setStorageData({ [storageLookupKey]: selectedListKey });
+        await updateViewData({ kind: "selection", key: storageLookupKey, list: selectedListKey });
         console.log(
           `[saveImportListPreference] Saved list preference for ${domainKey}: ${selectedListKey}`
         );

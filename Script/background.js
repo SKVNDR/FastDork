@@ -9,8 +9,21 @@
 // FastDork Background Script (Service Worker)
 
 // --- Central Extension Logger ---
-const importSaveQueues = new Map();
+let dataMutationQueue = Promise.resolve();
+let localRecoveryPending = true;
+const PENDING_REPLACEMENT_KEY = "pendingLocalDataReplacement";
 const CONTENT_SCRIPT_FILES = ["Script/content.js"];
+
+function serializeDataMutation(mutation) {
+  const task = dataMutationQueue.then(async () => {
+    // A worker can be terminated between replacing values and removing obsolete keys.
+    // Retry an interrupted cleanup before allowing any newer local changes.
+    if (localRecoveryPending) await recoverLocalDataInQueue();
+    return mutation();
+  });
+  dataMutationQueue = task.then(() => {}, () => {});
+  return task;
+}
 
 self.addEventListener("error", (event) => {
   console.error(
@@ -103,6 +116,7 @@ function getActionVisualState(state = "default") {
 }
 
 let currentActionIconState = "default";
+let pendingActionIcon = null;
 const actionIconImageDataCache = {};
 const actionIconImageDataWarningKeys = new Set();
 const actionIconTabStateCache = new Map();
@@ -259,11 +273,28 @@ function getCurrentImportActionIconState() {
 }
 
 function reapplyCurrentActionIcon(context = "reapplyCurrentActionIcon") {
-  if (currentActionIconState === "default" && !isAutoImporting) return;
-  setActionIcon(getCurrentImportActionIconState(), context);
+  if (currentActionIconState === "default") return;
+  return setActionIcon(currentActionIconState, context);
 }
 
-async function setActionIcon(state = "default", context = "setActionIcon") {
+function setActionIcon(state = "default", context = "setActionIcon") {
+  // Focus events must see the latest request even while the old PNG is loading.
+  // Serialize the entire icon, badge and title update, including tab overrides.
+  if (pendingActionIcon && state === currentActionIconState) return pendingActionIcon;
+  currentActionIconState = state;
+  const write = Promise.resolve(pendingActionIcon).then(async () => {
+    if (pendingActionIcon !== write) return;
+    try {
+      await paintActionIcon(state, context);
+    } finally {
+      if (pendingActionIcon === write) pendingActionIcon = null;
+    }
+  });
+  pendingActionIcon = write;
+  return write;
+}
+
+async function paintActionIcon(state, context) {
   let iconApplied = false;
   const appliedMethods = [];
   try {
@@ -301,9 +332,6 @@ async function setActionIcon(state = "default", context = "setActionIcon") {
     if (tabAppliedCount > 0) {
       iconApplied = true;
       appliedMethods.push(`tab-image:${tabAppliedCount}`);
-    }
-    if (iconApplied) {
-      currentActionIconState = state;
     }
     await chrome.action.setTitle({ title: visualState.title }).catch((e) =>
       console.warn(`[${context}] Failed to set action title:`, e)
@@ -349,13 +377,345 @@ let pendingResponseWatchdogs = {};
 let autoImportTabIds = new Set();
 let firstAutoImportTabId = null;
 let expectedImportsCount = 0;
+let importCancellationVersion = 0;
+const validatingImportDestinations = new Set();
 const IMPORT_JUST_FINISHED_KEY = "importJustFinished"; // Key for session storage (Auto)
 const LAST_AUTO_IMPORT_LIST_KEY = "lastAutoImportListKey"; // Key for the list ID (Auto)
 const MANUAL_IMPORT_JUST_FINISHED_KEY = "manualImportJustFinished"; // Key for session storage (Manual)
 const LAST_MANUAL_IMPORT_LIST_KEY = "lastManualImportListKey"; // Key for the list ID (Manual)
 const LAST_IMPORT_ACTIVITY_KEY = "lastImportActivity";
 const LIST_UPDATED_AT_PREFIX = "listUpdatedAt-";
+const LIST_REVISION_PREFIX = "listRevision-";
+const ACTIVE_IMPORT_WORK_KEY = "activeImportWork";
+const ABANDONED_IMPORT_KEY = "abandonedImport";
+let abandonedImport = null;
+let startupStateReady = Promise.resolve();
 const ENABLE_TAB_FAVICON_STATUS = true;
+
+function isImportCancelled(version) {
+  return version !== importCancellationVersion;
+}
+
+function createImportCancelledError() {
+  const error = new Error("Import cancelled.");
+  error.name = "AbortError";
+  return error;
+}
+
+function newDataToken() {
+  return crypto.randomUUID();
+}
+
+function dataConflict(code, message) {
+  const error = new Error(message);
+  error.code = code;
+  return error;
+}
+
+function equalData(left, right) {
+  if (left === right) return true;
+  if (!left || !right || typeof left !== "object" || typeof right !== "object") return false;
+  if (Array.isArray(left) !== Array.isArray(right)) return false;
+  const leftKeys = Object.keys(left).sort();
+  const rightKeys = Object.keys(right).sort();
+  return leftKeys.length === rightKeys.length && leftKeys.every(
+    (key, index) => key === rightKeys[index] && equalData(left[key], right[key])
+  );
+}
+
+function validateListKey(listKey, creating = false) {
+  if (typeof listKey !== "string" || !listKey.startsWith("List-") ||
+    (creating && !/^List-[DR]-[a-zA-Z0-9-]{1,15}$/.test(listKey))) {
+    throw dataConflict("INVALID_LIST", "Invalid list key.");
+  }
+}
+
+async function listSnapshotInQueue(listKey) {
+  const revisionKey = `${LIST_REVISION_PREFIX}${listKey}`;
+  const updatedAtKey = getListUpdatedAtStorageKey(listKey);
+  const data = await getStorageData([listKey, revisionKey, updatedAtKey]);
+  if (!Object.prototype.hasOwnProperty.call(data, listKey) || data[listKey] === undefined) {
+    return { exists: false, items: [], revision: null, updatedAt: null };
+  }
+  if (!Array.isArray(data[listKey])) throw dataConflict("INVALID_LIST", "Stored list data is invalid.");
+  let revision = data[revisionKey];
+  if (typeof revision !== "string" || !revision) {
+    revision = newDataToken();
+    await setStorageData({ [revisionKey]: revision });
+  }
+  return { exists: true, items: data[listKey], revision, updatedAt: data[updatedAtKey] || null };
+}
+
+async function cancelDataDependentImports() {
+  importCancellationVersion++;
+  await resetAllImportStates();
+  chrome.runtime.sendMessage({ action: "updateImportStatus", isImporting: false })
+    .catch(ignoreExpectedRuntimeError);
+}
+
+async function abandonImportWork(reason, listKey = null) {
+  importCancellationVersion++;
+  await resetAllImportStates(false);
+  abandonedImport = { reason, listKey, abandonedAt: new Date().toISOString() };
+  await chrome.storage.session.set({ [ABANDONED_IMPORT_KEY]: abandonedImport });
+  setActionIcon("red", "abandonImportWork");
+  chrome.runtime.sendMessage({ action: "updateImportStatus", isImporting: false, abandonedImport })
+    .catch(ignoreExpectedRuntimeError);
+  if (listKey) notifyImportError(listKey, reason);
+}
+
+async function initializeAbandonedImportState() {
+  try {
+    const data = await chrome.storage.session.get([
+      ACTIVE_IMPORT_WORK_KEY, ABANDONED_IMPORT_KEY, LAST_AUTO_IMPORT_LIST_KEY, IMPORT_JUST_FINISHED_KEY,
+    ]);
+    abandonedImport = data[ABANDONED_IMPORT_KEY] || null;
+    const previousWork = data[ACTIVE_IMPORT_WORK_KEY];
+    if (previousWork || (data[LAST_AUTO_IMPORT_LIST_KEY] && !data[IMPORT_JUST_FINISHED_KEY])) {
+      await abandonImportWork("Previous import was abandoned after the background restarted.",
+        previousWork?.listKey || data[LAST_AUTO_IMPORT_LIST_KEY] || null);
+    }
+  } catch (error) {
+    console.warn("Could not read interrupted import state:", error);
+  }
+}
+
+async function clearAbandonedImportState() {
+  abandonedImport = null;
+  await chrome.storage.session.remove(ABANDONED_IMPORT_KEY);
+  chrome.runtime.sendMessage({ action: "updateImportStatus", isImporting: isAutoImporting, abandonedImport: null })
+    .catch(ignoreExpectedRuntimeError);
+}
+
+async function cancelListDependentImports(listKey) {
+  const dependsOnList = Object.values(pendingImports).some((info) => info.resultListKey === listKey) ||
+    [...validatingImportDestinations].some((entry) => entry.listKey === listKey);
+  if (dependsOnList) await cancelDataDependentImports();
+}
+
+// Local file management shares the editor's write queue and revision checks.
+// The caller supplies the new name only. The stored text is the source of truth.
+async function copySavedList(message, snapshot) {
+  const { listKey, newName, action } = message;
+  const rename = action === "renameList";
+  const prefix = listKey.match(/^List-(?:[DR]-)?/)[0];
+  if (typeof newName !== "string" || !/^[a-zA-Z0-9-]{1,15}$/.test(newName) ||
+      /^(?:List-[DR]-|tab2Save-|saveOption|userSite|defaultSite|DATA_RESULT)/.test(newName) ||
+      (prefix === "List-" && /^[DR]-/.test(newName)) || !isTextList(snapshot.items)) {
+    throw dataConflict("INVALID_LIST", "Invalid list name or contents.");
+  }
+  const destination = prefix + newName;
+  const data = await getStorageData(null);
+  if (Object.hasOwn(data, destination)) throw dataConflict("LIST_EXISTS", "This list already exists.");
+  const session = await chrome.storage.session.get(null);
+  const drafts = Object.keys(session).filter(k => /^editorDraft-(panel|popup)-\d+-/.test(k))
+    .map(k => k.replace(/^editorDraft-(panel|popup)-\d+-/, ""));
+  if (drafts.includes(destination) || (rename && drafts.includes(listKey))) {
+    throw dataConflict("LIST_DRAFT", "Save or discard the draft for this list first.");
+  }
+  if (rename && (Object.values(pendingImports).some(info => info.resultListKey === listKey) ||
+      [...validatingImportDestinations].some(entry => entry.listKey === listKey))) {
+    throw dataConflict("LIST_BUSY", "This list is currently in use.");
+  }
+  if (!rename) {
+    const keys = Object.keys(data).filter(key => key.startsWith("List-"));
+    if (keys.length >= BACKUP_LIMITS.lists || keys.reduce(
+      (sum, key) => sum + countBackupLines(data[key]), countBackupLines(snapshot.items)
+    ) > BACKUP_LIMITS.totalLines) {
+      throw dataConflict("LIST_LIMIT", "This copy would exceed the backup limits.");
+    }
+  }
+  const revision = newDataToken();
+  const updatedAt = new Date().toISOString();
+  const next = {
+    [destination]: snapshot.items, [LIST_REVISION_PREFIX + destination]: revision,
+    [getListUpdatedAtStorageKey(destination)]: updatedAt,
+  };
+  const savedKeys = Object.keys(next);
+  const prefs = rename ? Object.keys(data).filter(k =>
+    (k.startsWith("tab2Save-") || k === "list-save-tab1") && data[k] === listKey) : [];
+  for (const key of prefs) next[key] = destination;
+  // A failed copy (including quota errors) must leave the original intact.
+  await setStorageData(next);
+  if (rename) {
+    try {
+      await removeStorageData([listKey, LIST_REVISION_PREFIX + listKey, getListUpdatedAtStorageKey(listKey)]);
+    } catch (error) {
+      const restore = [...prefs, ...savedKeys].filter(k => Object.hasOwn(data, k));
+      if (restore.length) await setStorageData(Object.fromEntries(restore.map(k => [k, data[k]])));
+      await removeStorageData(savedKeys.filter(k => !Object.hasOwn(data, k)));
+      throw error;
+    }
+  }
+  return { listKey: destination, revision, updatedAt };
+}
+
+function mutateList(message) {
+  validateListKey(message.listKey, message.action === "createList");
+  return serializeDataMutation(async () => {
+    const { listKey, action } = message;
+    const snapshot = await listSnapshotInQueue(listKey);
+    if (action === "getListSnapshot") return snapshot;
+    if (action === "createList") {
+      if (snapshot.exists) throw dataConflict("LIST_EXISTS", "This list already exists.");
+    } else if (!snapshot.exists || snapshot.revision !== message.expectedRevision ||
+      !Array.isArray(message.expectedItems) || !equalData(snapshot.items, message.expectedItems)) {
+      throw dataConflict("LIST_CONFLICT", "This list changed or was deleted. Reload it before trying again.");
+    }
+    if (action === "renameList" || action === "duplicateList") {
+      return copySavedList(message, snapshot);
+    }
+    if (action === "deleteList") {
+      await cancelListDependentImports(listKey);
+      const allData = await getStorageData(null);
+      const preferences = Object.keys(allData).filter((key) =>
+        (key.startsWith("tab2Save-") || key === "list-save-tab1") && allData[key] === listKey
+      );
+      await removeStorageData([
+        listKey, `${LIST_REVISION_PREFIX}${listKey}`, getListUpdatedAtStorageKey(listKey), ...preferences,
+      ]);
+      return { exists: false, items: [], revision: null, updatedAt: null, deleted: true };
+    }
+    const items = action === "createList" ? [] : message.items;
+    if (!Array.isArray(items) || items.some((item) => typeof item !== "string")) {
+      throw dataConflict("INVALID_LIST", "List items must be text.");
+    }
+    if (action !== "createList") await cancelListDependentImports(listKey);
+    const revision = newDataToken();
+    const updatedAt = new Date().toISOString();
+    await setStorageData({
+      [listKey]: items,
+      [`${LIST_REVISION_PREFIX}${listKey}`]: revision,
+      [getListUpdatedAtStorageKey(listKey)]: updatedAt,
+    });
+    return { exists: true, items, revision, updatedAt };
+  });
+}
+
+function isTextList(value) {
+  return Array.isArray(value) && value.every(item => typeof item === "string");
+}
+
+function validOptions(options) {
+  return options && typeof options.Target === "string" &&
+    ["0", "1"].includes(options.ModeV) && typeof options.SearchEngine === "string" &&
+    Object.keys(options).every(key => ["Target", "ModeV", "SearchEngine"].includes(key));
+}
+
+// A browser can accept sidePanel.open() and still create a zero-width view.
+// Check from the worker because opening a panel can dismiss the original popup.
+let panelRequest = 0;
+function checkPanelAfterOpening(windowId, revision) {
+  const request = panelRequest;
+  setTimeout(async () => {
+    if (request !== panelRequest) return;
+    try {
+      const visible = await Promise.race([
+        chrome.runtime.sendMessage({ action: "isPanelVisible", windowId }).catch(() => false),
+        new Promise(resolve => setTimeout(() => resolve(false), 500)),
+      ]);
+      if (visible === true || request !== panelRequest) return;
+
+      await serializeDataMutation(async () => {
+        const prefs = await getStorageData(["sidePanelEnabled", "dataResetRevision"]);
+        if (request !== panelRequest || !prefs.sidePanelEnabled ||
+            (prefs.dataResetRevision ?? null) !== revision) return;
+        const tabs = await chrome.tabs.query({ windowId });
+        if (!tabs.length || request !== panelRequest) return;
+        await setStorageData({ sidePanelEnabled: false });
+        await chrome.sidePanel?.setPanelBehavior?.({ openPanelOnActionClick: false })
+          .catch(ignoreExpectedRuntimeError);
+        const url = chrome.runtime.getURL("FastDork.html");
+        const editor = tabs.find(tab => tab.url === url);
+        if (editor) await chrome.tabs.update(editor.id, { active: true });
+        else await chrome.tabs.create({ windowId, url, active: true });
+      });
+    } catch (error) {
+      console.warn("Could not open the editor tab:", error.message);
+    }
+  }, 2000);
+}
+
+function viewDataRequest(message) {
+  return serializeDataMutation(async () => {
+    const { dataResetRevision, ...preferences } = await getStorageData([
+      STORAGE_KEYS.DATA_RESET_REVISION, "saveTargetCheckboxState", "saveOption",
+      "list-save-tab1", "sidePanelEnabled",
+    ]);
+    const revision = dataResetRevision ?? null;
+    if (message.action === "getViewData") return { revision, preferences };
+    if (revision !== message.expectedResetRevision) {
+      throw dataConflict("STALE_VIEW", "The data was replaced in another window.");
+    }
+    const { key, kind, draft, enabled, options, selectedList } = message;
+    if (kind === "draft" && typeof key === "string" && /^editorDraft-(panel|popup)-\d+-List-.+$/.test(key)) {
+      if (draft === null) await chrome.storage.session.remove(key);
+      else if (typeof draft?.value === "string" && typeof draft.revision === "string" && isTextList(draft.items)) {
+        await chrome.storage.session.set({ [key]: {
+          resetRevision: revision, value: draft.value, revision: draft.revision, items: draft.items,
+        } });
+      } else throw new Error("Invalid draft.");
+    } else if (kind === "panel" && typeof enabled === "boolean") {
+      await setStorageData({ sidePanelEnabled: enabled });
+      panelRequest++;
+      if (enabled && Number.isInteger(message.windowId) && message.windowId >= 0) {
+        checkPanelAfterOpening(message.windowId, revision);
+      }
+    } else if (kind === "selection" && typeof key === "string" && /^tab2Save-[\w.-]+$/.test(key)) {
+      validateListKey(message.list);
+      if (Array.isArray((await getStorageData(message.list))[message.list])) {
+        await setStorageData({ [key]: message.list });
+      }
+    } else if (kind === "options" && typeof enabled === "boolean") {
+      // Only a deliberate change to Save can re-enable persistence in another view.
+      if (!message.toggle && !preferences.saveTargetCheckboxState) return {};
+      if (!enabled) {
+        await removeStorageData(["saveTargetCheckboxState", "saveOption", "list-save-tab1"]);
+      } else {
+        if (!validOptions(options) || typeof selectedList !== "string" ||
+            (selectedList !== "0" && !selectedList.startsWith("List-D-"))) throw new Error("Invalid preferences.");
+        await setStorageData({
+          saveTargetCheckboxState: true,
+          saveOption: options,
+          "list-save-tab1": selectedList,
+        });
+      }
+    } else throw new Error("Invalid settings change.");
+    return {};
+  });
+}
+
+function mutateSiteConfiguration(message) {
+  const { domain, operation, expectedUserConfig, expectedDefaultConfig, config } = message;
+  if (typeof domain !== "string" || !domain || ["__proto__", "constructor", "prototype"].includes(domain) ||
+    !["save", "delete"].includes(operation) || !Object.hasOwn(message, "expectedUserConfig") ||
+    !Object.hasOwn(message, "expectedDefaultConfig")) {
+    throw dataConflict("INVALID_SITE_CONFIG", "Invalid site configuration change.");
+  }
+  return serializeDataMutation(async () => {
+    const data = await getStorageData([STORAGE_KEYS.USER_SELECTORS, STORAGE_KEYS.DEFAULT_SELECTORS, STORAGE_KEYS.DATA_RESET_REVISION]);
+    const userConfigs = { ...(data[STORAGE_KEYS.USER_SELECTORS] || {}) };
+    const defaultConfigs = data[STORAGE_KEYS.DEFAULT_SELECTORS] || {};
+    const currentUser = Object.hasOwn(userConfigs, domain) ? userConfigs[domain] : null;
+    const currentDefault = Object.hasOwn(defaultConfigs, domain) ? defaultConfigs[domain] : null;
+    if (!Object.hasOwn(message, "expectedResetRevision") ||
+      (data[STORAGE_KEYS.DATA_RESET_REVISION] || null) !== message.expectedResetRevision ||
+      !equalData(currentUser, expectedUserConfig) || !equalData(currentDefault, expectedDefaultConfig)) {
+      throw dataConflict("SITE_CONFIG_CONFLICT", "This configuration changed. Reload it before trying again.");
+    }
+    if (operation === "save") {
+      if (!config || typeof config !== "object" || Array.isArray(config)) {
+        throw dataConflict("INVALID_SITE_CONFIG", "Invalid site configuration.");
+      }
+      userConfigs[domain] = config;
+    } else {
+      delete userConfigs[domain];
+    }
+    await setStorageData({ [STORAGE_KEYS.USER_SELECTORS]: userConfigs });
+    chrome.runtime.sendMessage({ action: "configChanged" }).catch(ignoreExpectedRuntimeError);
+    return {};
+  });
+}
 
 function ignoreExpectedRuntimeError(error) {
   const message = error?.message || String(error || "");
@@ -379,6 +739,7 @@ const STORAGE_KEYS = {
   USER_SELECTORS: "userSiteSelectors",
   DEFAULTS_INITIALIZED: "defaultsInitialized",
   SITE_CAPTCHA_DEFAULTS_MIGRATED: "siteCaptchaDefaultsMigratedV1",
+  DATA_RESET_REVISION: "dataResetRevision",
 };
 const DEFAULT_DELAY = 500; // Default delay in ms if not provided
 const AUTO_IMPORT_TIMEOUT = 20000; // Increased timeout slightly (20s)
@@ -412,10 +773,7 @@ function getStorageData(keys) {
   return new Promise((resolve, reject) => {
     chrome.storage.local.get(keys, (result) => {
       if (chrome.runtime.lastError) {
-        console.error(
-          "BG Storage Error (Get):",
-          chrome.runtime.lastError.message
-        ); // Log storage errors
+        console.error("Could not read local storage.");
         return reject(chrome.runtime.lastError);
       }
       resolve(result);
@@ -428,10 +786,7 @@ function setStorageData(items) {
   return new Promise((resolve, reject) => {
     chrome.storage.local.set(items, () => {
       if (chrome.runtime.lastError) {
-        console.error(
-          "BG Storage Error (Set):",
-          chrome.runtime.lastError.message
-        );
+        console.error("Could not write to local storage.");
         return reject(chrome.runtime.lastError);
       }
       resolve();
@@ -444,10 +799,7 @@ function removeStorageData(keys) {
   return new Promise((resolve, reject) => {
     chrome.storage.local.remove(keys, () => {
       if (chrome.runtime.lastError) {
-        console.error(
-          "BG Storage Error (Remove):",
-          chrome.runtime.lastError.message
-        );
+        console.error("Could not remove local storage entries.");
         return reject(chrome.runtime.lastError);
       }
       resolve();
@@ -509,22 +861,46 @@ function getUniqueImportedItemCount(data) {
   return new Set(getSanitizedImportedItems(data)).size;
 }
 
-// --- Function to be injected into the page to update favicon ---
-function updateFaviconInPage(iconUrl) {
-  const ensureLink = (relValue) => {
-    let link = document.querySelector(`link[rel='${relValue}']`);
-    if (!link) {
-      link = document.createElement("link");
-      link.rel = relValue;
-      document.head.appendChild(link);
+// Runs in the extension's isolated world. A site may offer SVG, alternate PNG
+// and shortcut icons at once. Let the browser choose only the status icon.
+function updateFaviconInPage(iconUrl, expectedPage) {
+  const view = globalThis.fastDorkFavicon || { originals: new Map() };
+  if (!iconUrl) {
+    view.addedIcon?.remove();
+    for (const [link, original] of view.originals) {
+      if (!link.isConnected || link.href !== view.url) continue;
+      for (const [key, value] of Object.entries(original)) {
+        if (value === null) link.removeAttribute(key);
+        else link.setAttribute(key, value);
+      }
     }
-    link.type = "image/png";
-    link.href = iconUrl;
-  };
+    delete globalThis.fastDorkFavicon;
+    return;
+  }
+  if (!document.head || location.origin + location.pathname !== expectedPage) return;
 
-  ensureLink("icon");
-  ensureLink("shortcut icon");
-  console.log("FastDork (Injected): Favicon updated to", iconUrl);
+  // Keep the site's link elements in place so it can still switch themes.
+  globalThis.fastDorkFavicon = view;
+  for (const link of view.originals.keys()) {
+    if (!link.isConnected) view.originals.delete(link);
+  }
+  const icons = document.head.querySelectorAll('link[rel~="icon" i]');
+  if (!icons.length) {
+    view.addedIcon = document.createElement("link");
+    view.addedIcon.rel = "icon";
+    document.head.appendChild(view.addedIcon);
+  }
+  for (const link of icons.length ? icons : [view.addedIcon]) {
+    if (link !== view.addedIcon && link.href !== view.url) {
+      view.originals.set(link, {
+        href: link.getAttribute("href"),
+        type: link.getAttribute("type"),
+      });
+    }
+    if (link.type !== "image/png") link.type = "image/png";
+    if (link.href !== iconUrl) link.href = iconUrl;
+  }
+  view.url = iconUrl;
 }
 
 function getTabFaviconPath(state = "default") {
@@ -558,26 +934,81 @@ async function getTabFaviconDataUrl(state = "default") {
   return dataUrl;
 }
 
-function setTabFaviconState(tabId, state = "default") {
-  if (!ENABLE_TAB_FAVICON_STATUS) {
-    return Promise.resolve();
-  }
+// Keep only the presentation state in memory. A new document loses its <head>,
+// while a history change may replace the site's icon in the existing document.
+const tabFavicons = new Map();
 
-  return getTabFaviconDataUrl(state)
-    .then((iconDataUrl) =>
-      chrome.scripting.executeScript({
-        target: { tabId },
-        func: updateFaviconInPage,
-        args: [iconDataUrl],
-      })
-    )
-    .catch((error) => {
-      console.warn(
-        `FastDork: Error setting tab ${tabId} favicon state "${state}":`,
-        error?.message || error
-      );
-    });
+function clearTabFavicon(tabId) {
+  const view = tabFavicons.get(tabId);
+  tabFavicons.delete(tabId);
+  if (!view) return;
+  return view.write.then(() => {
+    if (!view.documentId || tabFavicons.has(tabId)) return;
+    return chrome.scripting.executeScript({
+      target: { tabId, documentIds: [view.documentId] },
+      func: updateFaviconInPage,
+      args: [null],
+    }).catch(() => {}); // The document may already be gone.
+  });
 }
+
+function paintTabFavicon(tabId, view, tab) {
+  const state = view.state;
+  view.write = view.write.then(async () => {
+    if (tabFavicons.get(tabId) !== view || state !== view.state) return;
+    const currentTab = tab || await chrome.tabs.get(tabId);
+    if (tabFavicons.get(tabId) !== view) return;
+    const address = currentTab.pendingUrl || currentTab.url;
+    if (!address || !/^https?:/.test(address)) {
+      if (view.scope) clearTabFavicon(tabId);
+      return;
+    }
+    const url = new URL(address);
+    const page = url.origin + url.pathname;
+    // Keep /section/1 and /section/2 together, distinct from /section/.
+    const scope = page.replace(/\/\d+\/?$/, "/#");
+    if (view.scope && view.scope !== scope) {
+      clearTabFavicon(tabId);
+      return;
+    }
+    view.scope = scope;
+    if (currentTab.status === "loading") return;
+    const icon = await getTabFaviconDataUrl(state);
+    if (tabFavicons.get(tabId) !== view || state !== view.state) return;
+    view.icon = icon;
+    const [frame] = await chrome.scripting.executeScript({
+      target: { tabId },
+      func: updateFaviconInPage,
+      args: [icon, page],
+    });
+    view.documentId = frame?.documentId;
+  }).catch(error => {
+    console.warn("FastDork: Could not display tab icon", tabId, error.message);
+  });
+  return view.write;
+}
+
+function setTabFaviconState(tabId, state = "default") {
+  if (!ENABLE_TAB_FAVICON_STATUS) return Promise.resolve();
+  const view = tabFavicons.get(tabId) || { write: Promise.resolve() };
+  view.state = state;
+  view.siteIconChanges = 0;
+  tabFavicons.set(tabId, view);
+  return paintTabFavicon(tabId, view);
+}
+
+chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
+  const view = tabFavicons.get(tabId);
+  if (!view) return;
+  // Allow late theme icons after navigation, without fighting an animated favicon.
+  if (change.url || change.status === "complete") {
+    view.siteIconChanges = 0;
+  } else {
+    if (!change.favIconUrl || change.favIconUrl === view.icon || view.siteIconChanges >= 3) return;
+    view.siteIconChanges++;
+  }
+  return paintTabFavicon(tabId, view, tab);
+});
 
 // --- Function to check if a tab is part of the current auto-import batch ---
 function isTabPartOfAutoImport(tabId) {
@@ -699,19 +1130,8 @@ function registerPendingResponseWatchdog(tabId, page, resultListKey) {
       `[BG watchdog:T${tabId} P${page}] No response after retry. Treating as extraction failure.`
     );
     clearPendingResponseWatchdog(tabId);
-    chrome.runtime
-      .sendMessage({
-        action: "extractionFailed",
-        tabId,
-        page,
-        error: `No response from content script after ${timeoutMs}ms`,
-      })
-      .catch((err) =>
-        console.warn(
-          `[BG watchdog:T${tabId} P${page}] Failed to send synthetic extractionFailed:`,
-          err?.message || err
-        )
-      );
+    finishPendingImportFailure(tabId, `[BG watchdog:T${tabId} P${page}]`,
+      `Import abandoned: no response from content script after ${timeoutMs}ms and its existing retry.`);
   }, timeoutMs);
 
   pendingResponseWatchdogs[tabId] = {
@@ -976,7 +1396,7 @@ function waitForPaginatedTabReady(tabId, previousUrl, expectedUrl, logPrefix) {
   });
 }
 
-async function forceExpectedPaginationUrl(tabId, expectedUrl, logPrefix) {
+async function forceExpectedPaginationUrl(tabId, expectedUrl, logPrefix, cancellationVersion = importCancellationVersion) {
   const safeExpectedUrl = normalizeSafeHttpUrl(expectedUrl);
   if (!safeExpectedUrl) {
     console.warn(`${logPrefix} Refusing to force unsafe pagination URL: ${expectedUrl || "(empty)"}`);
@@ -985,6 +1405,7 @@ async function forceExpectedPaginationUrl(tabId, expectedUrl, logPrefix) {
 
   try {
     const tab = await chrome.tabs.get(tabId);
+    if (isImportCancelled(cancellationVersion)) return false;
     const currentUrl = normalizeUrlForNavigationCheck(tab.url);
     const normalizedExpected = normalizeUrlForNavigationCheck(safeExpectedUrl);
 
@@ -1017,6 +1438,7 @@ function scheduleExtractionAfterPagination(
 ) {
   const logPrefix = `[BG pagination:P${nextPage} T:${tabId}]`;
   const importInfo = pendingImports[tabId];
+  const cancellationVersion = importCancellationVersion;
   if (importInfo) {
     importInfo.status = "navigating";
     importInfo.expectedPageUrl = expectedUrl || null;
@@ -1026,6 +1448,8 @@ function scheduleExtractionAfterPagination(
   waitForPaginatedTabReady(tabId, previousUrl, expectedUrl, logPrefix).then(
     async (waitResult) => {
       if (
+        isImportCancelled(cancellationVersion) ||
+        pendingImports[tabId] !== importInfo ||
         !pendingImports.hasOwnProperty(tabId) ||
         pendingImports[tabId].hasCaptcha
       ) {
@@ -1039,7 +1463,8 @@ function scheduleExtractionAfterPagination(
         const forced = await forceExpectedPaginationUrl(
           tabId,
           expectedUrl,
-          logPrefix
+          logPrefix,
+          cancellationVersion
         );
         if (forced) {
           waitResult = await waitForPaginatedTabReady(
@@ -1052,6 +1477,8 @@ function scheduleExtractionAfterPagination(
       }
 
       if (
+        isImportCancelled(cancellationVersion) ||
+        pendingImports[tabId] !== importInfo ||
         !pendingImports.hasOwnProperty(tabId) ||
         pendingImports[tabId].hasCaptcha
       ) {
@@ -1078,6 +1505,8 @@ function scheduleExtractionAfterPagination(
       }
 
       if (
+        isImportCancelled(cancellationVersion) ||
+        pendingImports[tabId] !== importInfo ||
         !pendingImports.hasOwnProperty(tabId) ||
         pendingImports[tabId].hasCaptcha
       ) {
@@ -1240,10 +1669,14 @@ function resetAllImportStates(resetIcon = true, clearCompletionFlags = true) {
 
   // Only reset icon if explicitly requested (for error cases, not success)
   if (resetIcon) {
+    for (const tabId of tabFavicons.keys()) clearTabFavicon(tabId);
     setActionIcon("default", "resetAllImportStates");
   }
 
-  return clearCompletionFlagsPromise;
+  return Promise.all([
+    clearCompletionFlagsPromise,
+    chrome.storage.session.remove(ACTIVE_IMPORT_WORK_KEY).catch(ignoreExpectedRuntimeError),
+  ]);
 }
 
 // --- Function to schedule periodic CAPTCHA resolution checks for a specific tab ---
@@ -1428,16 +1861,19 @@ function handleCaptchaTimeout(tabId) {
 
 // --- Helper to finalize auto-import completion ---
 async function finalizeAutoImport(resultListKey = null) {
+  const cancellationVersion = importCancellationVersion;
   try {
     await setImportCompletionState(resultListKey);
   } catch (error) {
     console.warn("Failed to persist import completion state:", error);
   }
+  if (isImportCancelled(cancellationVersion)) return;
 
   for (const tabId of autoImportTabIds) {
     setTabFaviconState(tabId, "green");
   }
   await setActionIcon("green", "finalizeAutoImport");
+  if (isImportCancelled(cancellationVersion)) return;
   reinforceActionIcon("green", "finalizeAutoImport");
 
   const wasImporting = isAutoImporting;
@@ -1454,6 +1890,7 @@ async function finalizeAutoImport(resultListKey = null) {
 }
 
 async function completeAutoImportTab(tabId, listKey, logPrefix) {
+  const cancellationVersion = importCancellationVersion;
   setTabFaviconState(tabId, "green");
   clearPendingResponseWatchdog(tabId);
   delete pendingImports[tabId];
@@ -1463,6 +1900,7 @@ async function completeAutoImportTab(tabId, listKey, logPrefix) {
   if (expectedImportsCount === 0) {
     console.log("LOG: All expected auto-imports complete. Finalizing.");
     await finalizeAutoImport(listKey);
+    if (isImportCancelled(cancellationVersion)) return;
     chrome.runtime
       .sendMessage({
         action: "showImportSuccess",
@@ -1495,65 +1933,20 @@ function notifyImportError(listKey, errorMessage) {
 }
 
 function finishPendingImportFailure(tabId, logPrefix, errorMessage) {
-  if (!pendingImports.hasOwnProperty(tabId)) {
-    return;
-  }
-
-  const importInfo = pendingImports[tabId];
-  const isAutoImportEntry = importInfo?.isAutoImport === true;
-  const resultListKey = importInfo?.resultListKey;
-  if (resultListKey && errorMessage) {
-    notifyImportError(resultListKey, errorMessage);
-  }
-
-  clearPendingResponseWatchdog(tabId);
-  delete pendingImports[tabId];
-  setTabFaviconState(tabId, "red");
-
-  if (!isAutoImporting || !isAutoImportEntry) {
-    console.log(`${logPrefix} Manual import failed and was removed from pending imports.`);
-    return;
-  }
-
-  if (expectedImportsCount > 0) {
-    expectedImportsCount--;
-  }
-
-  console.log(
-    `${logPrefix} Auto-import failed and was removed. Expected remaining: ${expectedImportsCount}`
-  );
-
-  if (expectedImportsCount === 0) {
-    console.warn(
-      `${logPrefix} All expected auto-imports accounted for after failure. Marking auto-import as failed.`
-    );
-    setActionIcon("red", "finishPendingImportFailure");
-    resetAllImportStates(false);
-    if (resultListKey && !errorMessage) {
-      notifyImportError(
-        resultListKey,
-        "Auto-import stopped before all pages could be scraped."
-      );
-    }
-    chrome.runtime
-      .sendMessage({ action: "updateImportStatus", isImporting: false })
-      .catch(ignoreExpectedRuntimeError);
-  } else if (expectedImportsCount < 0) {
-    console.warn(
-      `${logPrefix} Expected imports count is negative (${expectedImportsCount}). Resetting state.`
-    );
-    resetAllImportStates();
-    chrome.runtime
-      .sendMessage({ action: "updateImportStatus", isImporting: false })
-      .catch(ignoreExpectedRuntimeError);
-  }
+  const info = pendingImports[tabId];
+  if (!info) return;
+  console.error(`${logPrefix} Import abandoned.`);
+  abandonImportWork(errorMessage || "Import abandoned after an extraction failure.", info.resultListKey)
+    .catch((error) => console.error("Could not persist abandoned import state:", error));
 }
 
-async function ensureContentScriptInjected(tabId, logPrefix) {
+async function ensureContentScriptInjected(tabId, logPrefix, cancellationVersion = importCancellationVersion) {
+  if (isImportCancelled(cancellationVersion)) return false;
   try {
     const response = await chrome.tabs.sendMessage(tabId, {
       action: "fastDorkPing",
     });
+    if (isImportCancelled(cancellationVersion)) return false;
     if (response?.ready) {
       console.log(`${logPrefix} Content script already ready.`);
       return true;
@@ -1564,6 +1957,7 @@ async function ensureContentScriptInjected(tabId, logPrefix) {
     );
   }
 
+  if (isImportCancelled(cancellationVersion)) return false;
   try {
     await chrome.scripting.executeScript({
       target: { tabId },
@@ -1591,6 +1985,7 @@ async function ensureContentScriptInjected(tabId, logPrefix) {
       `${logPrefix} Initial injection failed (${firstMessage}). Retrying after 200ms...`
     );
     await new Promise((resolve) => setTimeout(resolve, 200));
+    if (isImportCancelled(cancellationVersion)) return false;
 
     try {
       await chrome.scripting.executeScript({
@@ -1616,6 +2011,18 @@ function isTrustedExtensionPageSender(sender = {}) {
     typeof sender?.url === "string" &&
     sender.url.startsWith(extensionUrl)
   );
+}
+
+function requireLocalMutationSender(message, sender, sendResponse, pages = ["FastDork.html"]) {
+  const trusted = sender?.id === chrome.runtime.id && typeof sender.url === "string" && pages.some((page) => {
+    const expected = chrome.runtime.getURL(page);
+    return page === "siteconfig.html"
+      ? sender.url.split(/[?#]/)[0] === expected
+      : sender.url === expected;
+  });
+  if (trusted) return true;
+  rejectUntrustedMessage(message?.action, sender, sendResponse, "FastDork local data editor");
+  return false;
 }
 
 function isTrustedContentScriptSender(sender = {}) {
@@ -1680,23 +2087,50 @@ function requireContentScriptSenderForTab(message, sender, sendResponse) {
 
 // --- Main Message Listener ---
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-
-  console.log(
-    "Background onMessage Listener received action/type:",
-    message?.action || message?.type
-  );
-  if (message) {
-    console.log("Background received message object:", message);
-  } else {
+  // Messages may contain entire backups, list contents or private preferences.
+  if (!message) {
     console.warn("Background received null/undefined message");
     sendResponse({ success: false, error: "Invalid message received" });
     return false;
   }
 
-  if (message.action === "resetDefaultLists") {
-    if (!requireExtensionPageSender(message, sender, sendResponse)) return false;
+  if (message.action === "validateBackup") {
+    if (!requireLocalMutationSender(message, sender, sendResponse)) return false;
+    try {
+      readBackup(message.text, message.mode, { listsOnlyExport: message.mode === "lists" });
+      sendResponse({ success: true });
+    } catch (error) {
+      sendResponse({ success: false, error: error.message });
+    }
+    return false;
+  }
+  if (message.action === "previewBackup" || message.action === "restoreBackup") {
+    if (!requireLocalMutationSender(message, sender, sendResponse, ["restore.html"])) return false;
+    serializeDataMutation(() => restoreBackupInQueue(message))
+      .then(result => sendResponse({ success: true, ...result }))
+      .catch(error => sendResponse({ success: false, error: error.message }));
+    return true;
+  }
+  if (message.action === "getViewData" || message.action === "updateViewData") {
+    if (!requireLocalMutationSender(message, sender, sendResponse)) return false;
+    viewDataRequest(message)
+      .then(result => sendResponse({ success: true, ...result }))
+      .catch(error => sendResponse({ success: false, code: error.code, error: error.message }));
+    return true;
+  }
+  if (["getListSnapshot", "createList", "saveListSnapshot", "deleteList", "renameList", "duplicateList", "mutateSiteConfiguration"].includes(message.action)) {
+    const pages = message.action === "mutateSiteConfiguration"
+      ? ["FastDork.html", "siteconfig.html"] : ["FastDork.html"];
+    if (!requireLocalMutationSender(message, sender, sendResponse, pages)) return false;
+    Promise.resolve().then(() => message.action === "mutateSiteConfiguration"
+      ? mutateSiteConfiguration(message) : mutateList(message))
+      .then((result) => sendResponse({ success: true, ...result }))
+      .catch((error) => sendResponse({ success: false, code: error.code || "STORAGE_ERROR", error: error.message || "Could not update local data." }));
+    return true;
+  } else if (message.action === "resetDefaultLists") {
+    if (!requireLocalMutationSender(message, sender, sendResponse)) return false;
     console.log("Background: Received request to reset defaults.");
-    resetDefaults()
+    resetDefaults(message.expectedResetRevision)
       .then((result) => {
         console.log("Background: Defaults reset successfully.");
         sendResponse(result);
@@ -1712,7 +2146,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   } else if (message.action === "executeDorksWithDelay") {
     if (!requireExtensionPageSender(message, sender, sendResponse)) return false;
     console.log("Background: Received request to execute dorks with delay.");
-    console.log("Background received message object:", message);
     if (isAutoImporting || currentImportState.isActive) {
       console.warn(
         "Background: Ignoring executeDorksWithDelay because an import is already active."
@@ -1723,8 +2156,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       });
       return false;
     }
+    const destination = message.options?.autoImport ? { listKey: message.options.resultListKey } : null;
+    if (destination) validatingImportDestinations.add(destination);
     executeDorksInBackground(message.options)
       .then((result) => {
+        if (result.cancelled) {
+          sendResponse({ success: false, cancelled: true, error: result.error || "Import cancelled." });
+          return;
+        }
         console.log(
           "Background: executeDorksInBackground completed successfully."
         );
@@ -1741,7 +2180,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           success: false,
           error: error.message || "Unknown execution error",
         });
-      });
+      }).finally(() => { if (destination) validatingImportDestinations.delete(destination); });
     return true;
   } else if (
     message.type === "CAPTCHA_DETECTED" &&
@@ -1759,6 +2198,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (!requireContentScriptSenderForTab(message, sender, sendResponse)) {
       return false;
     }
+    if (!pendingImports[message.tabId] || message.importId !== pendingImports[message.tabId].importId) {
+      sendResponse({ success: false, code: "STALE_IMPORT", error: "This import is no longer active. Its results were discarded." });
+      return false;
+    }
+    const cancellationVersion = importCancellationVersion;
     (async () => {
     const receivedTabId = message.tabId;
     let { page, dataResult, paginationSuccess, pageUrl, terminalReason } = message;
@@ -1809,17 +2253,35 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       refreshImportActionIcon();
 
       const foundItemCount = getUniqueImportedItemCount(dataResult);
-      let savedItemCount = await saveImportedDataToList(
-        currentListKey,
-        dataResult
-      );
+      let savedItemCount;
+      try {
+        savedItemCount = await saveImportedDataToList(
+          currentListKey,
+          dataResult,
+          cancellationVersion
+        );
+      } catch (error) {
+        sendResponse({ success: false, error: error.message || "Could not save imported data." });
+        return;
+      }
+      if (isImportCancelled(cancellationVersion) || pendingImports[receivedTabId] !== importInfo) {
+        sendResponse({ success: false, cancelled: true, error: "Import cancelled." });
+        return;
+      }
       const alreadyImportedCount = Math.max(0, foundItemCount - savedItemCount);
       if (foundItemCount > 0) {
-        await recordImportActivity(currentListKey, {
-          count: savedItemCount,
-          duplicateCount: alreadyImportedCount,
-          foundCount: foundItemCount,
+        await serializeDataMutation(() => {
+          if (isImportCancelled(cancellationVersion)) return;
+          return recordImportActivity(currentListKey, {
+            count: savedItemCount,
+            duplicateCount: alreadyImportedCount,
+            foundCount: foundItemCount,
+          });
         });
+        if (isImportCancelled(cancellationVersion) || pendingImports[receivedTabId] !== importInfo) {
+          sendResponse({ success: false, cancelled: true, error: "Import cancelled." });
+          return;
+        }
         chrome.runtime
           .sendMessage({
             action: "importPageSaved",
@@ -1939,19 +2401,15 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
               success: false,
               error: error.message || "Could not trigger pagination.",
             }));
+          if (isImportCancelled(cancellationVersion) || pendingImports[receivedTabId] !== importInfo) {
+            sendResponse({ success: false, cancelled: true, error: "Import cancelled." });
+            return;
+          }
 
           if (!navigationResponse?.success) {
-            console.warn(
-              `[BG extractedPageData:P${page}] Next page was reported but navigation failed. Completing tab. Error: ${
-                navigationResponse?.error || navigationResponse?.message || "Unknown"
-              }`
-            );
-            await completeAutoImportTab(
-              receivedTabId,
-              currentListKey,
-              `[BG extractedPageData:P${page}] Tab ${receivedTabId} complete after navigation failure.`
-            );
-            sendResponse({ success: true });
+            const error = "Navigation failed. Import stopped. Previously saved items were kept.";
+            await abandonImportWork(error, currentListKey);
+            sendResponse({ success: false, error });
             return;
           }
 
@@ -2011,6 +2469,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                 success: false,
                 error: error.message || "Could not trigger manual pagination.",
               }));
+            if (isImportCancelled(cancellationVersion) || pendingImports[receivedTabId] !== importInfo) {
+              sendResponse({ success: false, cancelled: true, error: "Import cancelled." });
+              return;
+            }
 
             if (navigationResponse?.success) {
               console.log(
@@ -2019,11 +2481,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                 }`
               );
             } else {
-              console.warn(
-                `[BG extractedPageData:P${page} Manual] Next page was reported but manual navigation failed. Error: ${
-                  navigationResponse?.error || navigationResponse?.message || "Unknown"
-                }`
-              );
+              const error = "Navigation failed. Import stopped. Previously saved items were kept.";
+              await abandonImportWork(error, currentListKey);
+              sendResponse({ success: false, error });
+              return;
             }
           }
 
@@ -2038,6 +2499,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
               [MANUAL_IMPORT_JUST_FINISHED_KEY]: true,
               [LAST_MANUAL_IMPORT_LIST_KEY]: currentListKey,
             });
+            if (!isAutoImporting && Object.keys(pendingImports).length === 0) {
+              await chrome.storage.session.remove(ACTIVE_IMPORT_WORK_KEY);
+            }
+            if (isImportCancelled(cancellationVersion)) {
+              sendResponse({ success: false, cancelled: true, error: "Import cancelled." });
+              return;
+            }
             chrome.runtime
               .sendMessage({
                 action: "manualImportSaved",
@@ -2060,6 +2528,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         `[BG extractedPageData] Received data for unknown or already finished Tab ID: ${receivedTabId}. Ignoring.`
       );
     }
+    if (isImportCancelled(cancellationVersion)) {
+      sendResponse({ success: false, cancelled: true, error: "Import cancelled." });
+      return;
+    }
     sendResponse({ success: true });
     })().catch((error) => {
       console.error("[BG extractedPageData Handler] Unhandled error:", error);
@@ -2071,6 +2543,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   } else if (message.action === "extractionFailed") {
     if (!requireContentScriptSenderForTab(message, sender, sendResponse)) {
+      return false;
+    }
+    if (!pendingImports[message.tabId] || message.importId !== pendingImports[message.tabId].importId) {
+      sendResponse({ success: false, code: "STALE_IMPORT", error: "This import is no longer active." });
       return false;
     }
     const { tabId, page, error } = message;
@@ -2141,9 +2617,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         );
       }
     } else {
-      console.log(
-        `[BG extractionFailed] Failure for tab ${tabId} ignored for state counting (not part of active auto-import).`
-      );
+      finishPendingImportFailure(tabId, `[BG extractionFailed:P${page} T:${tabId}]`,
+        `Import abandoned on page ${page}: ${error}`);
     }
 
     sendResponse({ success: true });
@@ -2152,7 +2627,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (!requireExtensionPageSender(message, sender, sendResponse)) return false;
     console.log("[BG stopAutoImport] Received stop request.");
     const previouslyImporting = isAutoImporting;
+    importCancellationVersion++;
     resetAllImportStates();
+    clearAbandonedImportState().catch(ignoreExpectedRuntimeError);
     console.log("[BG stopAutoImport] State reset.");
     if (previouslyImporting) {
       console.log(
@@ -2210,6 +2687,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return false;
   } else if (message.action === "requestManualImport") {
     if (!requireExtensionPageSender(message, sender, sendResponse)) return false;
+    const cancellationVersion = importCancellationVersion;
+    const destination = { listKey: message.resultListKey };
+    validatingImportDestinations.add(destination);
     (async () => {
       const requestedTabId = Number(message.tabId);
       const { resultListKey } = message;
@@ -2231,7 +2711,15 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         return;
       }
 
+      await startupStateReady;
+      if (isImportCancelled(cancellationVersion)) throw createImportCancelledError();
+      await clearAbandonedImportState();
+      if (isImportCancelled(cancellationVersion)) throw createImportCancelledError();
       const tab = await chrome.tabs.get(requestedTabId);
+      if (isImportCancelled(cancellationVersion)) {
+        sendResponse({ success: false, cancelled: true, error: "Import cancelled." });
+        return;
+      }
       if (!normalizeSafeHttpUrl(tab.url || "")) {
         sendResponse({
           success: false,
@@ -2252,11 +2740,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       }
 
       pendingImports[requestedTabId] = {
+        importId: newDataToken(),
         resultListKey: resultListKey,
         currentPage: 1,
         previousResultsSet: null,
         isAutoImport: false,
       };
+      await chrome.storage.session.set({ [ACTIVE_IMPORT_WORK_KEY]: { listKey: resultListKey } });
+      if (isImportCancelled(cancellationVersion)) throw createImportCancelledError();
       console.log(
         `Registered Tab ID ${requestedTabId} for MANUAL import into ${resultListKey}.`
       );
@@ -2271,9 +2762,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       console.error("[BG requestManualImport] Failed:", error);
       sendResponse({
         success: false,
+        cancelled: error.name === "AbortError",
         error: error.message || "Manual import failed.",
       });
-    });
+    }).finally(() => validatingImportDestinations.delete(destination));
     return true;
   } else if (message.action === "configChanged") {
     if (!requireExtensionPageSender(message, sender, sendResponse)) return false;
@@ -2282,22 +2774,16 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return false;
   } else if (message.action === "consumeLastImportActivity") {
     if (!requireExtensionPageSender(message, sender, sendResponse)) return false;
-    (async () => {
-      try {
-        const data = await chrome.storage.session.get(LAST_IMPORT_ACTIVITY_KEY);
-        const activity = data[LAST_IMPORT_ACTIVITY_KEY] || null;
-        if (activity) {
-          await chrome.storage.session.remove(LAST_IMPORT_ACTIVITY_KEY);
-        }
-        sendResponse({ success: true, activity });
-      } catch (error) {
-        console.warn("[BG consumeLastImportActivity] Failed:", error);
-        sendResponse({
-          success: false,
-          error: error.message || "Could not consume import activity.",
-        });
-      }
-    })();
+    serializeDataMutation(async () => {
+      const data = await chrome.storage.session.get(LAST_IMPORT_ACTIVITY_KEY);
+      const activity = data[LAST_IMPORT_ACTIVITY_KEY] || null;
+      if (activity) await chrome.storage.session.remove(LAST_IMPORT_ACTIVITY_KEY);
+      return activity;
+    }).then(activity => sendResponse({ success: true, activity }))
+      .catch(error => sendResponse({
+        success: false,
+        error: error.message || "Could not consume import activity.",
+      }));
     return true;
   } else if (message.action === "popupOpened") {
     if (!requireExtensionPageSender(message, sender, sendResponse)) return false;
@@ -2308,9 +2794,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           console.log(">>> Background [popupOpened]: Import active. Refreshing scrape icon state.");
           refreshImportActionIcon();
         } else {
-          console.log(">>> Background [popupOpened]: Resetting icon to default (popup opened, no active import).");
           await clearImportCompletionState();
-          await setActionIcon("default", "popupOpened");
+          if (!isAutoImporting) {
+            await setActionIcon(message.preserveCompletionIcon ? "green" : "default", "popupOpened");
+          }
         }
 
         const captchaInfo = isAutoImportBlockedByCaptcha()
@@ -2355,8 +2842,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     })();
     return true;
   } else if (message.action === "getImportState") {
-    if (!requireExtensionPageSender(message, sender, sendResponse)) return false;
+    if (!requireLocalMutationSender(message, sender, sendResponse)) return false;
     (async () => {
+    await startupStateReady;
     console.log("[BG getImportState] Received request.");
     let currentActiveListKey = null;
     const captchaInfo = isAutoImportBlockedByCaptcha()
@@ -2373,6 +2861,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       }
     }
     sendResponse({
+      abandonedImport,
       isImporting: isAutoImporting,
       isPaused: Boolean(captchaInfo),
       pausedTabId: captchaInfo?.tabId || null,
@@ -2401,6 +2890,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 });
 
 async function executeDorksInBackground(options) {
+  const cancellationVersion = importCancellationVersion;
   console.log("Executing dorks in background with options:", options);
   const { target, listKey, mode, engineKey, delay, autoImport, resultListKey } =
     options;
@@ -2408,9 +2898,15 @@ async function executeDorksInBackground(options) {
     typeof delay === "number" && delay >= 0 ? delay : DEFAULT_DELAY;
   let openedCount = 0,
     skippedCount = 0;
+  const cancelledResult = () => ({ openedCount, skippedCount, cancelled: true });
   const willAutoImport = autoImport && resultListKey && resultListKey !== "0";
 
+  await startupStateReady;
+  if (isImportCancelled(cancellationVersion)) return cancelledResult();
   await resetAllImportStates(!willAutoImport);
+  if (isImportCancelled(cancellationVersion)) return cancelledResult();
+  await clearAbandonedImportState();
+  if (isImportCancelled(cancellationVersion)) return cancelledResult();
 
   if (willAutoImport) {
     currentImportState.isActive = true;
@@ -2418,6 +2914,7 @@ async function executeDorksInBackground(options) {
     try {
       await chrome.storage.session.set({
         [LAST_AUTO_IMPORT_LIST_KEY]: resultListKey,
+        [ACTIVE_IMPORT_WORK_KEY]: { listKey: resultListKey },
       });
       console.log(`LOG: Stored last auto-import list key: ${resultListKey}`);
     } catch (sessionSetError) {
@@ -2426,12 +2923,14 @@ async function executeDorksInBackground(options) {
         sessionSetError
       );
     }
+    if (isImportCancelled(cancellationVersion)) return cancelledResult();
     try {
       await setActionIcon("blue", "executeDorksInBackground");
       console.log("LOG: setIcon (BLUE) promise resolved.");
     } catch (iconError) {
       console.warn("Failed to set blue icon:", iconError);
     }
+    if (isImportCancelled(cancellationVersion)) return cancelledResult();
   }
 
   if (autoImport && (!resultListKey || resultListKey === "0")) {
@@ -2443,6 +2942,7 @@ async function executeDorksInBackground(options) {
       STORAGE_KEYS.USER_SELECTORS,
       STORAGE_KEYS.DEFAULT_SELECTORS,
     ]);
+    if (isImportCancelled(cancellationVersion)) return cancelledResult();
     const userConfigs = configData[STORAGE_KEYS.USER_SELECTORS] || {};
     const defaultConfigs = configData[STORAGE_KEYS.DEFAULT_SELECTORS] || {};
     const siteConfig = userConfigs[engineKey] || defaultConfigs[engineKey];
@@ -2456,14 +2956,16 @@ async function executeDorksInBackground(options) {
     const defaultParams = siteConfig.defaultParams || "";
 
     const listData = await getStorageData(listKey);
+    if (isImportCancelled(cancellationVersion)) return cancelledResult();
     if (!listData || !Array.isArray(listData[listKey])) {
       throw new Error(`Dork list not found or invalid for key: ${listKey}`);
     }
     const items = listData[listKey].filter(Boolean);
 
     if (items.length === 0) {
-      console.warn(`Dork list ${listKey} is empty.`);
-      return { openedCount: 0, skippedCount: 0 };
+      const reason = "Import abandoned: the selected list is empty.";
+      await abandonImportWork(reason, resultListKey || null);
+      return { ...cancelledResult(), error: reason };
     }
 
     let calculatedExpectedCount = 0;
@@ -2481,6 +2983,11 @@ async function executeDorksInBackground(options) {
         }
       }).length;
     }
+    if (willAutoImport && calculatedExpectedCount !== items.length) {
+      const reason = "Import abandoned: the list contains entries without the required placeholder.";
+      await abandonImportWork(reason, resultListKey);
+      return { ...cancelledResult(), error: reason };
+    }
     expectedImportsCount = calculatedExpectedCount;
     console.log(`Calculated expectedImportsCount: ${expectedImportsCount}`);
 
@@ -2488,6 +2995,7 @@ async function executeDorksInBackground(options) {
       `Processing ${items.length} items with delay ${effectiveDelay}ms.`
     );
     for (const item of items) {
+      if (isImportCancelled(cancellationVersion)) return cancelledResult();
       let finalQuery = "";
       const trimmedItem = item.trim();
       let shouldSkip = false;
@@ -2550,14 +3058,16 @@ async function executeDorksInBackground(options) {
             url: fullUrl,
             active: false,
           });
-          firstAutoImportTabId = tempTab.id;
           openedCount++;
+          if (isImportCancelled(cancellationVersion)) return cancelledResult();
+          firstAutoImportTabId = tempTab.id;
           console.log(
             `Opened FIRST tab ${openedCount} [ID: ${tempTab.id}]: ${finalQuery}`
           );
           console.log(`Stored firstAutoImportTabId: ${firstAutoImportTabId}`);
 
           pendingImports[tempTab.id] = {
+            importId: newDataToken(),
             resultListKey: resultListKey,
             currentPage: 1,
             previousResultsSet: null,
@@ -2574,16 +3084,19 @@ async function executeDorksInBackground(options) {
           if (openedCount > 0 && effectiveDelay > 0) {
             await new Promise((resolve) => setTimeout(resolve, effectiveDelay));
           }
+          if (isImportCancelled(cancellationVersion)) return cancelledResult();
           const subsequentTab = await chrome.tabs.create({
             url: fullUrl,
             active: false,
           });
           openedCount++;
+          if (isImportCancelled(cancellationVersion)) return cancelledResult();
           console.log(
             `Opened tab ${openedCount} [ID: ${subsequentTab.id}]: ${finalQuery}`
           );
 
           pendingImports[subsequentTab.id] = {
+            importId: newDataToken(),
             resultListKey: resultListKey,
             currentPage: 1,
             previousResultsSet: null,
@@ -2600,18 +3113,23 @@ async function executeDorksInBackground(options) {
           if (openedCount > 0 && effectiveDelay > 0) {
             await new Promise((resolve) => setTimeout(resolve, effectiveDelay));
           }
+          if (isImportCancelled(cancellationVersion)) return cancelledResult();
           const nonAutoTab = await chrome.tabs.create({
             url: fullUrl,
             active: false,
           });
           openedCount++;
+          if (isImportCancelled(cancellationVersion)) return cancelledResult();
           console.log(
             `Opened non-auto-import tab ${openedCount} [ID: ${nonAutoTab.id}]: ${finalQuery}`
           );
         }
       } catch (tabError) {
         console.error(`Error opening tab for URL ${fullUrl}:`, tabError);
-        skippedCount++;
+        if (!isImportCancelled(cancellationVersion)) {
+          await abandonImportWork(`Import abandoned: could not open a requested tab. ${tabError.message || tabError}`, resultListKey);
+        }
+        return { ...cancelledResult(), error: tabError.message || "Could not open a requested tab." };
       }
     }
 
@@ -2648,7 +3166,7 @@ async function executeDorksInBackground(options) {
     return { openedCount, skippedCount };
   } catch (error) {
     console.error("Error in executeDorksInBackground:", error);
-    await resetAllImportStates();
+    if (!isImportCancelled(cancellationVersion)) await resetAllImportStates();
     throw error;
   }
 }
@@ -2674,21 +3192,7 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
       );
       extractAndSaveDataFromTab(tabId, importInfo.resultListKey, 1);
     } else if (tab.url && !tab.url.startsWith("http")) {
-      console.log(
-        `Tab ${tabId} completed but URL (${tab.url}) is not http/https. Removing from pending auto-import.`
-      );
-      clearPendingResponseWatchdog(tabId);
-      delete pendingImports[tabId];
-      if (isAutoImporting && expectedImportsCount > 0) {
-        expectedImportsCount--;
-        console.log(
-          `[onUpdated] Decremented expectedImportsCount after non-http navigation. Remaining: ${expectedImportsCount}`
-        );
-        if (expectedImportsCount === 0) {
-          console.log("[onUpdated] All imports accounted for after cleanup. Finalizing.");
-          await finalizeAutoImport(importInfo.resultListKey);
-        }
-      }
+      finishPendingImportFailure(tabId, "[tabs.onUpdated]", "Import stopped because the page was unavailable.");
     }
   }
 });
@@ -2696,25 +3200,10 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
 chrome.tabs.onRemoved.addListener((tabId) => {
   autoImportTabIds.delete(tabId);
   actionIconTabStateCache.delete(tabId);
+  tabFavicons.delete(tabId);
   if (!pendingImports.hasOwnProperty(tabId)) return;
 
-  const importInfo = pendingImports[tabId];
-  console.warn(`[tabs.onRemoved] Pending import tab ${tabId} was closed. Cleaning up state.`);
-  clearPendingResponseWatchdog(tabId);
-  delete pendingImports[tabId];
-
-  if (isAutoImporting && importInfo?.isAutoImport === true && expectedImportsCount > 0) {
-    expectedImportsCount--;
-    console.log(
-      `[tabs.onRemoved] Decremented expectedImportsCount. Remaining: ${expectedImportsCount}`
-    );
-    if (expectedImportsCount === 0) {
-      console.log("[tabs.onRemoved] All imports accounted for after tab close. Finalizing.");
-      finalizeAutoImport(importInfo.resultListKey).catch((error) =>
-        console.error("[tabs.onRemoved] Failed to finalize auto-import:", error)
-      );
-    }
-  }
+  finishPendingImportFailure(tabId, "[tabs.onRemoved]", "Import stopped because a pending tab was closed.");
 });
 
 if (chrome.tabs?.onActivated) {
@@ -2744,6 +3233,11 @@ if (chrome.windows?.onFocusChanged) {
 }
 
 async function extractAndSaveDataFromTab(tabId, resultListKey, currentPage) {
+  const cancellationVersion = importCancellationVersion;
+  const importInfo = pendingImports[tabId];
+  if (!importInfo) return;
+  const isCancelled = () =>
+    isImportCancelled(cancellationVersion) || pendingImports[tabId] !== importInfo;
   const logPrefix = `[BG extract:P${currentPage} T:${tabId}]`;
   console.log(`${logPrefix} Attempting extraction. List: ${resultListKey}`);
   setTabFaviconState(tabId, "blue");
@@ -2754,8 +3248,10 @@ async function extractAndSaveDataFromTab(tabId, resultListKey, currentPage) {
 
   try {
     const tab = await chrome.tabs.get(tabId);
+    if (isCancelled()) return;
     console.log(`${logPrefix} Tab URL: ${tab.url}`);
     const captchaUrlReason = await getCaptchaUrlReason(tab.url);
+    if (isCancelled()) return;
     if (captchaUrlReason) {
       console.warn(
         `${logPrefix} ${captchaUrlReason} detected before extraction. Waiting for manual resolution.`
@@ -2764,7 +3260,8 @@ async function extractAndSaveDataFromTab(tabId, resultListKey, currentPage) {
       return;
     }
 
-    const injectionSuccess = await ensureContentScriptInjected(tabId, logPrefix);
+    const injectionSuccess = await ensureContentScriptInjected(tabId, logPrefix, cancellationVersion);
+    if (isCancelled()) return;
 
     if (!injectionSuccess) {
       console.error(`${logPrefix} Final injection state: FAILED.`);
@@ -2780,9 +3277,11 @@ async function extractAndSaveDataFromTab(tabId, resultListKey, currentPage) {
     try {
       const extractResponse = await chrome.tabs.sendMessage(tabId, {
         action: "extractData",
+        importId: importInfo.importId,
         currentPage: currentPage,
         originatingTabId: tabId,
       });
+      if (isCancelled()) return;
       if (extractResponse?.captchaDetected) {
         markCaptchaDetectedForTab(
           tabId,
@@ -2791,6 +3290,7 @@ async function extractAndSaveDataFromTab(tabId, resultListKey, currentPage) {
         return;
       }
     } catch (err) {
+      if (isCancelled()) return;
       console.error(
         `${logPrefix} Error sending message post-injection: ${err.message}`
       );
@@ -2804,6 +3304,7 @@ async function extractAndSaveDataFromTab(tabId, resultListKey, currentPage) {
     console.log(`${logPrefix} Message sent. Waiting for response message...`);
     registerPendingResponseWatchdog(tabId, currentPage, resultListKey);
   } catch (error) {
+    if (isCancelled()) return;
     console.error(
       `${logPrefix} Outer error (e.g., tab closed before check):`,
       error
@@ -2818,67 +3319,41 @@ async function extractAndSaveDataFromTab(tabId, resultListKey, currentPage) {
   }
 }
 
-async function saveImportedDataToList(listKey, newData) {
+async function saveImportedDataToList(listKey, newData, cancellationVersion = importCancellationVersion) {
   if (!listKey || listKey === "0") {
-    console.warn("SaveImport: Invalid listKey provided.");
-    return 0;
+    throw dataConflict("INVALID_LIST", "A destination list is required.");
   }
-
   const newDataArray = getSanitizedImportedItems(newData);
+  if (newDataArray.length === 0) return 0;
 
-  if (newDataArray.length === 0) {
-    console.log(`SaveImport: No new valid data to add to ${listKey}.`);
-    return 0;
-  }
-
-  const previousSave = importSaveQueues.get(listKey) || Promise.resolve();
-  const saveTask = previousSave.catch(() => {}).then(async () => {
-    let savedCount = 0;
-
-    const storageData = await getStorageData(listKey);
-    let existingList = [];
-    if (storageData && Array.isArray(storageData[listKey])) {
-      existingList = storageData[listKey]
-        .map((item) => sanitizeImportedListItem(item == null ? "" : String(item)))
-        .filter(Boolean);
-    } else if (storageData && storageData[listKey]) {
-      console.warn(
-        `SaveImport: Existing data for key ${listKey} is not an array. Overwriting.`
-      );
-    }
-
-    const originalSize = new Set(existingList).size;
-    const combinedSet = new Set([...existingList, ...newDataArray]);
-    const updatedList = Array.from(combinedSet);
-    const newSize = updatedList.length;
-    savedCount = newSize - originalSize;
-
-    const updatedAtKey = getListUpdatedAtStorageKey(listKey);
-    await setStorageData({
-      [listKey]: updatedList,
-      ...(savedCount > 0 && updatedAtKey
-        ? { [updatedAtKey]: new Date().toISOString() }
-        : {}),
-    });
-    console.log(
-      `SaveImport: Successfully saved ${savedCount} new unique item(s) (total ${updatedList.length}) to list ${listKey}`
-    );
-    return savedCount;
-  });
-
-  const cleanupTask = saveTask.finally(() => {
-    if (importSaveQueues.get(listKey) === cleanupTask) {
-      importSaveQueues.delete(listKey);
+  return serializeDataMutation(async () => {
+    try {
+      if (isImportCancelled(cancellationVersion)) throw createImportCancelledError();
+      const storageData = await getStorageData(listKey);
+      if (isImportCancelled(cancellationVersion)) throw createImportCancelledError();
+      if (!Array.isArray(storageData?.[listKey])) {
+        throw dataConflict("LIST_CONFLICT", "The destination list was deleted or replaced. Import abandoned.");
+      }
+      // Stored entries include user-authored text. Only filter incoming data.
+      const existingList = storageData[listKey];
+      const existingItems = new Set(existingList);
+      const additions = [...new Set(newDataArray)].filter(item => !existingItems.has(item));
+      if (!additions.length) return 0;
+      const updatedAtKey = getListUpdatedAtStorageKey(listKey);
+      await setStorageData({
+        [listKey]: existingList.concat(additions),
+        [`${LIST_REVISION_PREFIX}${listKey}`]: newDataToken(),
+        [updatedAtKey]: new Date().toISOString(),
+      });
+      return additions.length;
+    } catch (error) {
+      if (!isImportCancelled(cancellationVersion)) {
+        // Abandon queued work before this failed write releases the mutation queue.
+        await abandonImportWork(`Could not save imported data: ${error.message || error}`, listKey);
+      }
+      throw error;
     }
   });
-  importSaveQueues.set(listKey, cleanupTask);
-
-  try {
-    return await saveTask;
-  } catch (error) {
-    console.error(`SaveImport: Error saving data to list ${listKey}:`, error);
-    return 0;
-  }
 }
 
 function mergeMissingSiteConfigFields(existingConfigs, sourceConfigs, fields) {
@@ -2955,7 +3430,348 @@ async function migrateCaptchaConfigDefaults(
   );
 }
 
-async function setupDefaultData(forceReset = false) {
+function isRecord(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+const BACKUP_LIMITS = {
+  bytes: 32 * 1024 * 1024, lists: 250, listLines: 50000, totalLines: 100000,
+  name: 128, line: 8192, sites: 100, rules: 100, ruleLength: 1024,
+};
+
+function isBackupDomain(name) {
+  return name.length <= 253 && /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i.test(name);
+}
+
+function safeLegacyValue(value, depth = 0) {
+  if (depth > 8) return false;
+  if (value === null || typeof value !== "object") return true;
+  return Object.entries(value).every(([key, child]) =>
+    !["__proto__", "prototype", "constructor"].includes(key) && safeLegacyValue(child, depth + 1));
+}
+
+function isBackupSite(config) {
+  if (!isRecord(config)) return false;
+  // Version 1 files can contain singular selector fields from older releases.
+  for (const key of ["linkSelector", "nextPageSelector"]) {
+    if (!Object.hasOwn(config, key)) continue;
+    if (typeof config[key] !== "string") return false;
+    const plural = key + "s";
+    if (!Object.hasOwn(config, plural)) config[plural] = config[key] ? [config[key]] : [];
+    delete config[key];
+  }
+  if (!isTextList(config.linkSelectors) || !config.linkSelectors.length) return false;
+  const arrays = ["linkSelectors", "nextPageSelectors", "matchPatterns", ...SITE_CAPTCHA_CONFIG_KEYS];
+  for (const [key, value] of Object.entries(config)) {
+    if (arrays.includes(key)) {
+      if (!isTextList(value) || value.length > BACKUP_LIMITS.rules ||
+          value.some(item => !item.trim() || item.length > BACKUP_LIMITS.ruleLength)) return false;
+    } else if (["checkVisibility", "useInEngineSelect"].includes(key)) {
+      if (typeof value !== "boolean") return false;
+    } else if (key === "dataType") {
+      if (!["href", "innerText"].includes(value)) return false;
+    } else if (key === "baseUrl") {
+      if (!normalizeSafeHttpUrl(value) || value.length > BACKUP_LIMITS.line ||
+          !/^https?:\/\/[^/]/i.test(value) || /[\\\s\u0000-\u001f\u007f]/.test(value)) return false;
+      const address = new URL(value);
+      if (address.username || address.password) return false;
+    } else if (key === "legacyOptions") {
+      if (!isRecord(value) || !safeLegacyValue(value)) return false;
+    } else if (key !== "defaultParams" || typeof value !== "string" || value.length > BACKUP_LIMITS.line) return false;
+  }
+  return !config.useInEngineSelect || Boolean(config.baseUrl);
+}
+
+// Bound nesting and collection sizes before allocating the parsed document.
+// JSON.parse alone silently keeps only the last occurrence of a repeated key.
+function checkBackupKeys(text, invalid) {
+  const objects = [];
+  let quote = -1;
+  let depth = 0;
+  let separators = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '"') {
+      quote = i;
+      while (++i < text.length && text[i] !== '"') {
+        if (text[i] === "\\") i++;
+      }
+    } else if (text[i] === "{" || text[i] === "[") {
+      if (++depth > 16) throw new Error("Backup data is nested too deeply.");
+      if (text[i] === "{") objects.push(new Set());
+    } else if (text[i] === "}" || text[i] === "]") {
+      if (--depth < 0) invalid();
+      if (text[i] === "}") objects.pop();
+    } else if (text[i] === ",") {
+      if (++separators > 250000) throw new Error("Too many entries in this backup.");
+    } else if (text[i] === ":") {
+      // Outside a string, a colon always follows a property name. Decode
+      // escapes so that equivalent spellings compare as the same key.
+      if (quote < 0 || !objects.length) invalid();
+      let key;
+      try { key = JSON.parse(text.slice(quote, i)); } catch { invalid(); }
+      quote = -1;
+      const keys = objects.at(-1);
+      if (keys.has(key)) throw new Error("Duplicate key in backup.");
+      keys.add(key);
+    }
+  }
+}
+
+function isBackupDate(value) {
+  // Both export and list update times are written with Date.toISOString().
+  return typeof value === "string" && new Date(value).toJSON() === value;
+}
+
+function countBackupLines(items) {
+  let lines = 0;
+  for (const item of items) {
+    if (item.length > BACKUP_LIMITS.line) throw new Error("A list entry exceeds 8,192 characters.");
+    lines += 1 + (item.match(/\r\n?|\n/g)?.length || 0);
+    if (lines > BACKUP_LIMITS.listLines) throw new Error("A list exceeds 50,000 lines.");
+  }
+  return lines;
+}
+
+function readBackup(text, mode = "lists", { listsOnlyExport = false } = {}) {
+  const invalid = () => { throw new Error("Choose a valid FastDork JSON backup (format 1)."); };
+  if (mode !== "lists" && mode !== "full") invalid();
+  if (typeof text !== "string" || text.length > BACKUP_LIMITS.bytes ||
+      new TextEncoder().encode(text).length > BACKUP_LIMITS.bytes) invalid();
+  checkBackupKeys(text, invalid);
+  let backup;
+  try { backup = JSON.parse(text); } catch { invalid(); }
+  if (!isRecord(backup) || backup.format !== "fastdork-backup" || backup.version !== 1 ||
+      !isRecord(backup.data) || Object.keys(backup).length !== 4) invalid();
+  if (!isBackupDate(backup.exportedAt)) throw new Error("Invalid export date in backup.");
+
+  const { data } = backup;
+  const listKeys = [];
+  const siteDetails = [];
+  let totalLines = 0;
+  for (const [key, value] of Object.entries(data)) {
+    // Existing users may have historical category names and spaces.
+    if (key.startsWith("List-")) {
+      const name = key.replace(/^List-(?:[RD]-)?/, "");
+      if (!name.trim() || /[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/.test(name)) {
+        throw new Error("The backup contains an empty or invalid list name.");
+      }
+      if (!isTextList(value)) invalid();
+      if (name.length > BACKUP_LIMITS.name) throw new Error("List names can have at most 128 characters.");
+      if (listKeys.length >= BACKUP_LIMITS.lists) throw new Error("A backup can contain at most 250 lists.");
+      totalLines += countBackupLines(value);
+      if (totalLines > BACKUP_LIMITS.totalLines) throw new Error("This backup exceeds 100,000 lines.");
+      listKeys.push(key);
+    } else if (key.startsWith(LIST_UPDATED_AT_PREFIX)) {
+      if (!isTextList(data[key.slice(LIST_UPDATED_AT_PREFIX.length)])) invalid();
+      if (!isBackupDate(value)) throw new Error("Invalid list date in backup.");
+    } else if (key === "userSiteSelectors") {
+      if (!isRecord(value)) invalid();
+      for (const [domain, config] of Object.entries(value)) {
+        if (siteDetails.length >= BACKUP_LIMITS.sites) throw new Error("A backup can contain at most 100 sites.");
+        if (!isBackupDomain(domain) || !isBackupSite(config)) {
+          throw new Error("Check the saved settings for " + domain.slice(0, 100) + ".");
+        }
+        const address = config.baseUrl ? new URL(config.baseUrl) : null;
+        const host = domain.toLowerCase();
+        if (mode === "full" && address) {
+          if (address.protocol !== "https:" || (address.hostname !== host && !address.hostname.endsWith("." + host))) {
+            throw new Error("The destination for " + domain + " must use HTTPS on that domain or a subdomain. You can still import lists only.");
+          }
+          // Keep the authority separate from any text later appended to the URL.
+          if (!/[/?#]/.test(config.baseUrl.slice("https://".length))) config.baseUrl = address.href;
+        }
+        siteDetails.push({ domain, origin: address?.origin || "", engine: config.useInEngineSelect === true });
+      }
+    } else if (key === "sidePanelEnabled" || key === "saveTargetCheckboxState") {
+      if (typeof value !== "boolean") invalid();
+    } else if (key === "saveOption") {
+      if (!validOptions(value) || value.Target.length > BACKUP_LIMITS.line || value.SearchEngine.length > 253) invalid();
+    } else if (key === "list-save-tab1") {
+      if (typeof value !== "string" || (value !== "0" && !value.startsWith("List-D-"))) invalid();
+    } else if (key.startsWith("tab2Save-")) {
+      if (!isBackupDomain(key.slice(9)) || typeof value !== "string" || !value.startsWith("List-")) invalid();
+    } else invalid();
+  }
+  if (!listKeys.length && !Object.hasOwn(data, "userSiteSelectors")) invalid();
+  const listsOnlyFile = Object.keys(data).length === listKeys.length;
+  if (mode === "full" && listsOnlyFile) throw new Error("This file contains lists only. Choose Lists only to keep your settings.");
+  if (listsOnlyExport && !listsOnlyFile) throw new Error("A lists-only export cannot include settings.");
+  // Earlier versions could leave orphaned settings when Save was off.
+  if (data.saveTargetCheckboxState !== true) delete data.saveOption;
+  for (const key of Object.keys(data)) {
+    if ((key.startsWith("tab2Save-") || key === "list-save-tab1") &&
+        (!isTextList(data[data[key]]) || (key === "list-save-tab1" && !data.saveTargetCheckboxState))) delete data[key];
+  }
+  data.userSiteSelectors ??= {};
+  return { data, listKeys, siteDetails, totalLines, exportedAt: backup.exportedAt };
+}
+
+async function restoreBackupInQueue(message) {
+  const { mode = "lists" } = message;
+  const backup = readBackup(message.text, mode);
+  const previous = await getStorageData(null);
+  const session = await chrome.storage.session.get(null);
+  const drafts = Object.keys(session).filter(key => key.startsWith("editorDraft-")).sort();
+  const keys = Object.keys(previous).filter(isReplaceableDataKey).sort();
+  // Bind the confirmation to both the file and what it would replace. Nothing
+  // from the file is written until the user reviews and confirms this preview.
+  const snapshot = JSON.stringify([mode, message.text, keys.map(k => [k, previous[k]]), drafts.map(k => [k, session[k]])]);
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(snapshot));
+  const previewId = Array.from(new Uint8Array(digest)).join("-");
+  // Only new list keys can be written by a shared file. A deleted list may
+  // still have a recoverable draft with the same name in another window.
+  const reserved = new Set(drafts.map(key => key.replace(/^editorDraft-(?:panel|popup)-\d+-/, "")));
+  const additions = backup.listKeys.filter(key => !Object.hasOwn(previous, key) && !reserved.has(key));
+  const currentLists = keys.filter(key => key.startsWith("List-"));
+  if (mode === "lists" && additions.length) {
+    // Applying multiple individually valid files must still leave an exportable collection.
+    if (currentLists.length + additions.length > BACKUP_LIMITS.lists) {
+      throw new Error("Adding these lists would exceed the 250-list limit.");
+    }
+    let lines = 0;
+    for (const key of currentLists) {
+      if (!isTextList(previous[key])) throw new Error("Check your saved lists before importing.");
+      lines += countBackupLines(previous[key]);
+    }
+    for (const key of additions) lines += countBackupLines(backup.data[key]);
+    if (lines > BACKUP_LIMITS.totalLines) {
+      throw new Error("Adding these lists would exceed the 100,000-line limit.");
+    }
+  }
+  if (message.action === "previewBackup") {
+    return {
+      previewId, lists: backup.listKeys.length, sites: backup.siteDetails.length, exportedAt: backup.exportedAt,
+      added: additions.length, skipped: backup.listKeys.length - additions.length,
+      siteDetails: backup.siteDetails, totalLines: backup.totalLines,
+      listDetails: backup.listKeys.map(key => ({ key, skipped: mode === "lists" && !additions.includes(key) })),
+      currentLists: currentLists.length, drafts: drafts.length,
+      currentListKeys: mode === "full" ? currentLists : [],
+    };
+  }
+  if (message.previewId !== previewId) {
+    throw new Error("Your data or the file changed. Select the file again to review the new preview.");
+  }
+  if (message.confirmed !== true || (mode === "full" && message.confirmSettings !== true)) {
+    throw new Error("Review and confirm this import before continuing.");
+  }
+  if (mode === "lists") {
+    if (!additions.length) throw new Error("No new lists to import.");
+    const values = {};
+    const now = new Date().toISOString();
+    for (const key of additions) {
+      values[key] = backup.data[key];
+      values[LIST_REVISION_PREFIX + key] = newDataToken();
+      values[getListUpdatedAtStorageKey(key)] = now;
+    }
+    await setStorageData(values);
+    chrome.runtime.sendMessage({ action: "backupListsAdded" }).catch(ignoreExpectedRuntimeError);
+    return { added: additions.length };
+  }
+  await cancelDataDependentImports();
+  await clearAbandonedImportState();
+  const values = { ...backup.data, dataResetRevision: newDataToken() };
+  const removeKeys = keys.filter(key => !Object.values(STORAGE_KEYS).includes(key));
+  await replaceLocalDataInQueue(values, removeKeys, "restore", previous);
+  return {};
+}
+
+function isReplaceableDataKey(key) {
+  return typeof key === "string" && (
+    key.startsWith("List-") || key.startsWith(LIST_REVISION_PREFIX) ||
+    key.startsWith(LIST_UPDATED_AT_PREFIX) || key.startsWith("tab2Save-") ||
+    ["saveOption", "list-save-tab1", "saveTargetCheckboxState", "sidePanelEnabled"].includes(key) ||
+    Object.values(STORAGE_KEYS).includes(key)
+  );
+}
+
+async function clearLocalSessionData() {
+  const session = await chrome.storage.session.get(null);
+  const keys = Object.keys(session).filter(key =>
+    key === LAST_IMPORT_ACTIVITY_KEY || key.startsWith("editorDraft-")
+  );
+  if (keys.length) await chrome.storage.session.remove(keys);
+  return Object.fromEntries(keys.map(key => [key, session[key]]));
+}
+
+async function notifyLocalReplacement(values) {
+  panelRequest++;
+  if (chrome.sidePanel?.setPanelBehavior) {
+    await chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: values.sidePanelEnabled === true })
+      .catch(ignoreExpectedRuntimeError);
+  }
+  chrome.runtime.sendMessage({ action: "localDataReplaced", revision: values.dataResetRevision })
+    .catch(ignoreExpectedRuntimeError);
+}
+
+async function recoverLocalDataInQueue() {
+  const pending = (await getStorageData(PENDING_REPLACEMENT_KEY))[PENDING_REPLACEMENT_KEY];
+  if (pending) {
+    if (!Array.isArray(pending.removeKeys) || !pending.removeKeys.every(isReplaceableDataKey)) {
+      throw new Error("Cannot finish an invalid local data replacement.");
+    }
+    if (!pending.rollback) await clearLocalSessionData();
+    await removeStorageData([...pending.removeKeys, PENDING_REPLACEMENT_KEY]);
+    if (!pending.rollback) await notifyLocalReplacement(await getStorageData(["dataResetRevision", "sidePanelEnabled"]));
+  }
+  localRecoveryPending = false;
+}
+
+// Must run inside serializeDataMutation. Only the cleanup keys are journaled:
+// a second durable copy of all lists could exceed the extension storage quota.
+async function replaceLocalDataInQueue(values, removeKeys, operation = "reset", previous = null) {
+  if (![...Object.keys(values), ...removeKeys].every(isReplaceableDataKey)) {
+    throw new Error("Invalid local data replacement keys.");
+  }
+  const obsolete = removeKeys.filter(key => !Object.hasOwn(values, key));
+  const before = previous ?? await getStorageData(null);
+  await setStorageData({
+    ...values,
+    [PENDING_REPLACEMENT_KEY]: { removeKeys: obsolete },
+  });
+  localRecoveryPending = true;
+  let sessionBackup;
+  try {
+    sessionBackup = await clearLocalSessionData();
+    await removeStorageData([...obsolete, PENDING_REPLACEMENT_KEY]);
+    localRecoveryPending = false;
+  } catch (cleanupError) {
+    // Reversing the write may itself be interrupted. Journal the reverse cleanup
+    // in the same write as the previous values, never alongside the new values.
+    const changed = [...Object.keys(values), ...obsolete];
+    const restoreKeys = changed.filter(key => Object.hasOwn(before, key));
+    const added = changed.filter(key => !Object.hasOwn(before, key));
+    try {
+      // Reinstate the drafts before publishing the old revision. A restarted
+      // worker then sees either the forward cleanup or a complete old session.
+      // A rejected session write must not prevent recovery of the saved lists.
+      let sessionError;
+      if (sessionBackup && Object.keys(sessionBackup).length) {
+        try {
+          await chrome.storage.session.set(sessionBackup);
+        } catch (error) {
+          sessionError = error;
+        }
+      }
+      await setStorageData({
+        ...Object.fromEntries(restoreKeys.map(key => [key, before[key]])),
+        [PENDING_REPLACEMENT_KEY]: { removeKeys: added, rollback: true },
+      });
+      await removeStorageData([...added, PENDING_REPLACEMENT_KEY]);
+      localRecoveryPending = false;
+      if (sessionError) throw sessionError;
+    } catch (restoreError) {
+      throw new Error(`Data ${operation} failed and rollback did not finish: ${restoreError.message}`);
+    }
+    throw cleanupError;
+  }
+  await notifyLocalReplacement(values);
+}
+
+function setupDefaultData(forceReset = false) {
+  return serializeDataMutation(() => setupDefaultDataInQueue(forceReset));
+}
+
+async function setupDefaultDataInQueue(forceReset = false) {
   return new Promise(async (resolve, reject) => {
     try {
       const initData = await getStorageData(STORAGE_KEYS.DEFAULTS_INITIALIZED);
@@ -3166,6 +3982,10 @@ async function setupDefaultData(forceReset = false) {
       };
 
       if (defaultsAlreadyInitialized) {
+        const resetRevision = await getStorageData(STORAGE_KEYS.DATA_RESET_REVISION);
+        if (!resetRevision[STORAGE_KEYS.DATA_RESET_REVISION]) {
+          await setStorageData({ [STORAGE_KEYS.DATA_RESET_REVISION]: newDataToken() });
+        }
         await migrateCaptchaConfigDefaults(
           defaultSiteSelectors,
           initialUserSiteSelectors
@@ -3173,56 +3993,23 @@ async function setupDefaultData(forceReset = false) {
         return resolve();
       }
 
+      const defaults = {
+        ...defaultDorkLists,
+        ...defaultResultLists,
+        [STORAGE_KEYS.DEFAULT_SELECTORS]: defaultSiteSelectors,
+        [STORAGE_KEYS.USER_SELECTORS]: initialUserSiteSelectors,
+        [STORAGE_KEYS.DEFAULTS_INITIALIZED]: true,
+        [STORAGE_KEYS.SITE_CAPTCHA_DEFAULTS_MIGRATED]: true,
+        [STORAGE_KEYS.DATA_RESET_REVISION]: newDataToken(),
+      };
+
       if (forceReset) {
-        console.log("Background Reset: Clearing previous user data...");
-        const allData = await getStorageData(null);
-        const keysToRemove = Object.keys(allData).filter(
-          (key) =>
-            key.startsWith("List-") ||
-            key.startsWith(LIST_UPDATED_AT_PREFIX) ||
-            key === STORAGE_KEYS.USER_SELECTORS ||
-            key.startsWith("tab2Save-") ||
-            key === "saveOption" ||
-            key === "list-save-tab1" ||
-            key === "saveTargetCheckboxState" ||
-            key === "sidePanelEnabled" ||
-            key === STORAGE_KEYS.DEFAULTS_INITIALIZED ||
-            key === STORAGE_KEYS.SITE_CAPTCHA_DEFAULTS_MIGRATED
-        );
-
-        const uniqueKeysToRemove = [...new Set(keysToRemove)];
-
-        if (uniqueKeysToRemove.length > 0) {
-          console.log("Background Reset: Keys to remove:", uniqueKeysToRemove);
-          await removeStorageData(uniqueKeysToRemove);
-          console.log("Background: Successfully removed keys during reset.");
-        } else {
-          console.log(
-            "Background Reset: No specific user keys found to remove."
-          );
-        }
-      }
-
-      const checkAgain = await getStorageData(
-        STORAGE_KEYS.DEFAULTS_INITIALIZED
-      );
-      if (forceReset || !checkAgain[STORAGE_KEYS.DEFAULTS_INITIALIZED]) {
-        const dataToSave = {
-          ...defaultDorkLists,
-          ...defaultResultLists,
-          [STORAGE_KEYS.DEFAULT_SELECTORS]: defaultSiteSelectors,
-          [STORAGE_KEYS.USER_SELECTORS]: initialUserSiteSelectors,
-          [STORAGE_KEYS.DEFAULTS_INITIALIZED]: true,
-          [STORAGE_KEYS.SITE_CAPTCHA_DEFAULTS_MIGRATED]: true,
-        };
-
-        console.log("Background: Saving default data to storage:", dataToSave);
-        await setStorageData(dataToSave);
-        console.log("Background: Default data setup complete.");
+        // Keep the previous data until Chrome accepts the replacement defaults.
+        const previous = await getStorageData(null);
+        await replaceLocalDataInQueue(defaults, Object.keys(previous).filter(isReplaceableDataKey), "reset", previous);
       } else {
-        console.log(
-          "Background: Setup skipped as defaults were initialized between check and save."
-        );
+        const current = await getStorageData(STORAGE_KEYS.DEFAULTS_INITIALIZED);
+        if (!current[STORAGE_KEYS.DEFAULTS_INITIALIZED]) await setStorageData(defaults);
       }
 
       resolve();
@@ -3233,10 +4020,18 @@ async function setupDefaultData(forceReset = false) {
   });
 }
 
-async function resetDefaults() {
+async function resetDefaults(expectedResetRevision) {
   console.log("Resetting default data requested...");
   try {
-    await setupDefaultData(true);
+    await cancelDataDependentImports();
+    await clearAbandonedImportState();
+    await serializeDataMutation(async () => {
+      if (expectedResetRevision !== undefined) {
+        const { dataResetRevision } = await getStorageData(STORAGE_KEYS.DATA_RESET_REVISION);
+        if ((dataResetRevision ?? null) !== expectedResetRevision) throw new Error("Data changed. Review it before resetting.");
+      }
+      await setupDefaultDataInQueue(true);
+    });
     console.log("Defaults reset successfully via resetDefaults.");
     return { success: true };
   } catch (error) {
@@ -3281,4 +4076,6 @@ chrome.runtime.onStartup.addListener(() => {
 });
 
 console.log("FastDork Background Script Loaded and Listener Attached.");
+startupStateReady = serializeDataMutation(initializeAbandonedImportState)
+  .catch(error => console.error("Could not complete local storage recovery:", error));
 restoreCompletionIconIfNeeded("backgroundLoaded");

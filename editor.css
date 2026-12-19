@@ -1,0 +1,209 @@
+/* Keep the picker, optional import action and bottom toolbar on their original rows. */
+#fastdork-panel-1 {
+  --editor-size: 12px;
+}
+.editor-meta {
+  min-height: 31px;
+  padding: 2px 5px 2px 9px;
+}
+
+/* A checkmark and plain text need the same height when tools wrap below. */
+#editor-line-count,
+#editor-import-status {
+  line-height: 16px;
+}
+
+#editor-line-count {
+  margin-right: 2px;
+}
+
+/* Import feedback temporarily occupies the saved time's slot. */
+#editor-import-status:empty {
+  position: absolute;
+  width: 0;
+  overflow: hidden;
+}
+
+#editor-import-status:not(:empty) + #payload-updated-at {
+  display: none;
+}
+
+#editor-import-status {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-transform: none;
+  color: var(--notice-color);
+}
+
+#editor-import-status:not(:empty)::before {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  margin-right: 4px;
+  vertical-align: -3px;
+}
+
+#payload-updated-at {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+  color: var(--fd-success);
+}
+
+#editor-draft-status,
+#discardDraft {
+  font-size: 11px;
+  text-transform: none;
+  white-space: nowrap;
+}
+
+#discardDraft {
+  min-height: 22px;
+}
+
+.editor-tools {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 2px;
+  margin-left: auto;
+}
+
+.editor-tools button {
+  display: grid;
+  place-items: center;
+  min-height: 24px;
+  width: 26px;
+  padding: 0;
+  border: none;
+  border-radius: 5px;
+  color: var(--fd-secondary);
+  background: transparent;
+}
+
+.editor-tools button:enabled:hover {
+  background: var(--fd-hover, #ebeef3);
+  color: var(--fd-text);
+}
+
+.editor-tools button:disabled {
+  color: var(--fd-muted);
+  opacity: .74;
+}
+
+.editor-tools svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+#editor-font-size {
+  height: 24px;
+  margin: 0 3px;
+  padding: 0 3px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--fd-secondary);
+  background: var(--fd-surface);
+  border: 1px solid var(--fd-border);
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.editor-tools :focus-visible { outline-offset: -2px; }
+.editor-expanded .editor-grow,
+#fastdork-panel-1:not(.editor-expanded) .editor-shrink { display: none; }
+
+#payload-input,
+.payload-line-number-viewport {
+  margin: 4px 0;
+}
+
+.payload-line-numbers,
+#payload-input {
+  font-size: var(--editor-size);
+  line-height: calc(var(--editor-size) + 5px);
+}
+
+#payload-input { height: 85px; }
+
+#payload-input:read-only:placeholder-shown {
+  font-size: 12px;
+  line-height: 17px;
+}
+
+/* Popup size is intrinsic. Panels and standalone editors can fill the current viewport. */
+html.fastdork-popup:has(#fastdork-panel-1.editor-expanded.tab-active) {
+  --fd-popup-content-height: 388px;
+}
+
+html:not(.fastdork-popup):has(#fastdork-panel-1.editor-expanded.tab-active) {
+  --fd-popup-width: 960px;
+  --fd-popup-content-height: max(410px, 100dvh - var(--fd-nav-height));
+}
+
+html:not(.fastdork-popup):has(#fastdork-panel-1.editor-expanded.tab-active) body {
+  overflow-y: auto;
+}
+
+#icetab-content > #fastdork-panel-1.editor-expanded.tab-active {
+  display: flex;
+  flex-direction: column;
+  height: var(--fd-popup-content-height) !important;
+}
+
+.editor-expanded .editor-card {
+  flex: 1;
+  min-height: 84px;
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+.editor-expanded #payload-input {
+  height: auto;
+  min-height: 0;
+  align-self: stretch;
+}
+
+.editor-expanded #payload-input:read-only:placeholder-shown {
+  padding-top: 2lh;
+}
+
+@media (max-width: 408px) {
+  .editor-meta {
+    flex-wrap: wrap;
+    padding-block: 4px;
+  }
+  .editor-tools {
+    flex-basis: 100%;
+    justify-content: flex-end;
+    border-top: 1px solid var(--fd-border);
+    padding-top: 4px;
+  }
+  #payload-updated-at {
+    flex: 1;
+    text-align: right;
+  }
+  #editor-draft-status { margin-left: auto; }
+}
+@media (max-width: 319px) {
+  #clear::before,
+  #paste::before,
+  #clipboard::before { display: none; }
+}
+@media (max-width: 355px) {
+  :lang(fr) #save::before { display: none; }
+  :lang(fr) #save { font-size: 11px; padding-inline: 3px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .editor-tools button {
+    transition: color .12s, background-color .12s;
+  }
+}

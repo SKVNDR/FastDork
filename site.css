@@ -1,0 +1,151 @@
+/* Standalone settings form, matching the size and rhythm of Import data. */
+.site-config-page .site-form {
+  max-width: 608px;
+  margin-top: 0;
+  font-size: 14px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+#siteConfigForm,
+.site-advanced-content,
+.site-url-fields,
+#captchaDetectionFields,
+.site-field {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+}
+
+.site-url-fields {
+  grid-template-columns: repeat(auto-fit, minmax(min(204px, 100%), 1fr));
+  gap: 10px;
+}
+
+.site-field {
+  align-content: start;
+  gap: 5px;
+}
+
+.site-field label:not(.checkbox-label),
+.site-form .helper-text {
+  margin: 0;
+}
+
+.site-form .helper-text {
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
+}
+
+.site-field :is(input[type="text"], input[type="url"], textarea, select) {
+  min-width: 0;
+  font-weight: 500;
+}
+
+.site-field textarea {
+  min-height: 60px;
+}
+
+.site-field input:disabled {
+  background: var(--fd-surface-soft);
+  color: var(--fd-muted);
+}
+
+.site-mode,
+#siteAdvanced {
+  border-radius: var(--fd-radius);
+  border: 1px solid var(--fd-border);
+  background: var(--fd-surface-soft);
+}
+
+.site-mode .checkbox-label {
+  margin: 0;
+  padding: 10px 12px;
+  border: 0;
+  background: transparent;
+}
+
+.site-mode .checkbox-label input[type="checkbox"] {
+  flex: none;
+  accent-color: #b45309;
+}
+
+.site-mode:has(input:checked) {
+  background: var(--fd-primary-soft);
+  border-color: var(--fd-primary);
+}
+
+.site-mode #searchEngineFields,
+.site-form #matchPatternsFields {
+  background: transparent;
+  padding: 0;
+  border: 0;
+}
+
+.site-mode #searchEngineFields {
+  padding: 0 12px 12px;
+}
+
+#siteAdvanced summary {
+  padding: 10px 12px;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  color: #904700;
+  border-radius: var(--fd-radius);
+}
+
+#siteAdvanced summary:hover {
+  background: var(--fd-primary-soft);
+}
+
+#siteAdvanced summary:focus-visible {
+  outline: 2px solid #925400;
+  outline-offset: 2px;
+}
+
+.site-advanced-content {
+  border-top: 1px solid var(--fd-border);
+  padding: 12px;
+}
+
+#captchaDetectionFields {
+  padding: 0;
+  border: 0;
+  margin: 0;
+  gap: 10px;
+}
+
+#captchaDetectionFields legend {
+  width: 100%;
+  border-top: 1px solid var(--fd-border);
+  padding: 12px 0 8px;
+  color: var(--fd-text);
+  font-weight: 700;
+}
+
+.site-form .button-group {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.site-form .button-group button {
+  max-width: 100%;
+  white-space: normal;
+  line-height: 1.3;
+}
+
+.site-form #btnDeleteSiteConfigModal {
+  margin-right: auto;
+}
+
+/* Short windows should keep the confirmation buttons within reach. */
+.site-form .site-config-top { margin-bottom: 12px; padding-bottom: 12px; }
+.site-form :is(.logo-container, .logo-container img) { width: 42px; height: 42px; }
+.site-form .button-group { margin-top: 0; }
+.site-form .button-group button { min-height: 34px; }
+@media (max-width: 400px) {
+  .site-form .button-group button { flex: 1 1 100%; }
+}

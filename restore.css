@@ -1,0 +1,187 @@
+.site-config-page .restore-page {
+  max-width: 664px;
+}
+
+/* The native picker stays keyboard accessible across the entire drop area. */
+#backupDrop {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  margin: 0 0 14px;
+  padding: 12px 14px;
+  border: 1px dashed var(--fd-border-strong);
+  border-radius: var(--fd-radius);
+  background: var(--fd-surface-soft);
+}
+
+#backupDrop:not(:has(:disabled)):is(.dragging, :hover, :focus-within) {
+  border-color: var(--fd-primary);
+  background: var(--fd-primary-soft);
+}
+
+#backupDrop:has(:focus-visible) {
+  outline: 2px solid var(--fd-warm-text, #925400);
+  outline-offset: 2px;
+}
+
+#backupDrop:has(:disabled) {
+  opacity: .7;
+}
+
+#backupDrop .file-copy {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+#fileHelp {
+  display: block;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--fd-muted);
+}
+
+#chooseFile {
+  border: 1px solid var(--fd-border-strong);
+  border-radius: var(--fd-radius);
+  background: var(--fd-surface);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 6px 12px;
+}
+
+#backupFile {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+#restoreModes label:has(:disabled) { cursor: auto; }
+#restoreModes label:has(:disabled) small { font-weight: 400; }
+
+#changeCounts,
+.backup-copy {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+#changeCounts:not(:empty) { margin: 6px 0 10px; }
+
+#changeCounts span,
+#backupLists span {
+  display: inline-block;
+  padding: 1px 8px;
+  color: var(--change-fg, var(--fd-muted));
+  background: var(--change-bg, var(--fd-surface-soft));
+  border: 1px solid var(--fd-border);
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+[data-change="add"] {
+  --change-bg: var(--fd-success-soft);
+  --change-fg: var(--fd-success);
+}
+
+[data-change="replace"] {
+  --change-bg: var(--fd-primary-soft);
+  --change-fg: var(--fd-warm-text, #904700);
+}
+
+[data-change="remove"] {
+  --change-bg: var(--fd-danger-soft);
+  --change-fg: var(--fd-danger);
+}
+
+#backupLists li { align-items: center; }
+#backupLists bdi { min-width: 0; }
+#backupLists span { margin-left: auto; }
+#backupPreview .preview-items { overscroll-behavior: contain; }
+
+#replaceSummary {
+  margin: 10px 0;
+  line-height: 1.4;
+}
+
+#replaceSummary.unchanged {
+  background: var(--fd-surface-soft);
+  color: var(--fd-muted);
+}
+
+.backup-copy {
+  justify-content: space-between;
+  border: 1px solid var(--fd-border);
+  border-radius: var(--fd-radius);
+  background: var(--fd-surface-soft);
+  padding: 8px 10px;
+}
+
+#copyHint {
+  flex: 1 1 230px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--fd-muted);
+}
+
+#saveBeforeRestore {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  max-width: 100%;
+  white-space: normal;
+  line-height: 1.3;
+}
+
+#saveBeforeRestore::before {
+  content: "";
+  flex: none;
+  width: 15px;
+  height: 15px;
+  mask: var(--fd-icon-download) center / contain no-repeat;
+  background: currentColor;
+}
+
+.restore-page .modal-error {
+  margin: 8px 0 0;
+  line-height: 1.5;
+  font-weight: 600;
+}
+
+.restore-page .checkbox-label {
+  min-height: 36px;
+  font-weight: 500;
+}
+
+.restore-page .button-group button {
+  max-width: 100%;
+  white-space: normal;
+  line-height: 1.3;
+}
+
+@media (max-height: 880px) {
+  .site-config-page .restore-page { margin-top: 0; }
+  .restore-page .site-config-top { margin-bottom: 12px; padding-bottom: 10px; }
+  .restore-page .preview-heading { margin-top: 10px; padding-top: 8px; }
+  .restore-page .button-group { margin-top: 12px; padding-top: 10px; }
+  .restore-page .logo-container { height: 44px; width: 44px; }
+  .restore-page .logo-container img { width: 32px; height: 32px; }
+}
+
+@media (max-width: 480px) {
+  .site-config-page .restore-page { margin-top: 0; }
+  #backupDrop { padding: 10px; }
+  #chooseFile, #saveBeforeRestore {
+    width: 100%;
+    justify-content: center;
+    text-align: center;
+  }
+}

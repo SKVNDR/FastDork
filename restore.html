@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html class="site-config-root" lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Import data · FastDork</title>
+    <link rel="stylesheet" href="style.css" />
+    <link rel="stylesheet" href="theme.css" />
+    <link rel="stylesheet" href="restore.css" />
+    <link rel="stylesheet" href="locale.css" />
+    <script src="Script/locale.js"></script>
+    <script src="Script/theme.js"></script>
+    <script defer src="Script/list-backup.js"></script>
+    <script defer src="Script/restore.js"></script>
+  </head>
+  <body class="site-config-page">
+    <main class="config-container restore-page">
+      <header class="site-config-top">
+        <div class="logo-container"><img src="img/icon.png" alt="" /></div>
+        <div>
+          <h1 id="modalTitle" data-fr="Importer des données">Import data</h1>
+          <span class="site-config-kicker" data-fr="FastDork · Fichier JSON local">FastDork · Local JSON file</span>
+        </div>
+      </header>
+      <label for="backupFile" id="backupDrop">
+        <span class="file-copy">
+          <bdi id="fileCaption" data-fr="Dépose un fichier JSON ici">Drop a JSON file here</bdi>
+          <small id="fileHelp" data-fr="Sauvegarde FastDork · 32 Mio maximum">FastDork backup · Up to 32 MiB</small>
+        </span>
+        <span id="chooseFile" data-fr="Choisir un fichier">Choose a file</span>
+        <input type="file" accept=".json,application/json" id="backupFile"
+               aria-labelledby="chooseFile" aria-describedby="fileCaption fileHelp" />
+      </label>
+      <fieldset id="restoreModes" disabled>
+        <legend data-fr="Que veux-tu importer ?">What do you want to import?</legend>
+        <label>
+          <input type="radio" name="mode" value="lists" id="listsMode" checked autocomplete="off" />
+          <span><span data-fr="Listes uniquement">Lists only</span><small data-fr="Ajoute les nouvelles listes. Garde tes listes, brouillons et réglages.">Add new lists. Keep existing lists, drafts and settings.</small></span>
+        </label>
+        <label>
+          <input type="radio" name="mode" value="full" id="fullMode" autocomplete="off" />
+          <span><span data-fr="Restauration complète">Full restore</span><small data-fr="Remplace les listes et les réglages. Utilise uniquement ta propre sauvegarde.">Replace all lists and settings. Only use your own trusted backup.</small></span>
+        </label>
+      </fieldset>
+      <p id="restoreStatus" class="modal-error" role="status" aria-live="polite"></p>
+      <section id="backupPreview" aria-labelledby="backupSummary" hidden>
+        <div class="preview-heading">
+          <h2 id="backupSummary"></h2>
+          <span id="backupDate"></span>
+        </div>
+        <div id="changeCounts"></div>
+        <details id="listReview">
+          <summary data-fr="Voir le détail des listes">Review list changes</summary>
+          <ul id="backupLists" class="preview-items"></ul>
+        </details>
+        <section id="siteReview" hidden>
+          <h3 id="siteHeading"></h3>
+          <ul id="backupSites" class="preview-items"></ul>
+        </section>
+        <details id="configurationReview" hidden>
+          <summary data-fr="Voir les préférences et les réglages des sites">Review saved preferences and site configurations</summary>
+          <pre id="backupConfig" tabindex="0"></pre>
+        </details>
+        <p id="replaceSummary" aria-live="polite"></p>
+        <div id="beforeRestore" hidden>
+          <div class="backup-copy">
+            <span id="copyHint" data-fr="Copie privée des listes et réglages actuels, sans les brouillons.">Private copy of current lists and settings, excluding drafts.</span>
+            <button type="button" class="xs secondary-button" id="saveBeforeRestore" aria-describedby="copyHint" data-fr="Télécharger une copie">Download a copy</button>
+          </div>
+          <p id="beforeRestoreStatus" class="modal-error" role="status"></p>
+        </div>
+        <label class="checkbox-label" for="confirmRestore">
+          <input type="checkbox" id="confirmRestore" autocomplete="off" />
+          <span id="confirmText"></span>
+        </label>
+        <label class="checkbox-label" for="confirmSettings" hidden>
+          <input type="checkbox" id="confirmSettings" autocomplete="off" />
+          <span data-fr="J’ai confiance en cette sauvegarde et j’accepte de remplacer mes préférences et les réglages des sites.">I trust this backup and agree to replace my preferences and site settings.</span>
+        </label>
+      </section>
+      <div class="button-group">
+        <button id="closeRestore" class="xs secondary-button" type="button" data-fr="Annuler">Cancel</button>
+        <button id="restoreBackup" class="xs" type="button" disabled data-fr="Importer les listes">Import lists</button>
+      </div>
+    </main>
+  </body>
+</html>

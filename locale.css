@@ -1,0 +1,53 @@
+/* French captions take more room than the English defaults. */
+:root[lang="fr"] #list-tab2 optgroup[label="Requêtes"] {
+  color: var(--fd-warm-text, #b45309);
+}
+
+:root[lang="fr"] #list-tab2 optgroup[label="Résultats"] {
+  color: var(--fd-blue-text, #174eae);
+}
+
+:root[lang="fr"] #list-tab2 option[data-draft]::after {
+  content: "Brouillon";
+}
+
+:root[lang="fr"] #settingsMoreMenu {
+  width: 176px;
+}
+
+:root[lang="fr"] :is(#backupMode label, #settingsModalButtons button) {
+  white-space: normal;
+  line-height: 1.25;
+}
+
+:root[lang="fr"] .site-config-buttons button.xs {
+  padding-inline: 7px;
+}
+
+@media (max-width: 400px) {
+  :root[lang="fr"] .site-config-item {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  :root[lang="fr"] .site-config-name { flex-basis: 110px; }
+  :root[lang="fr"] .site-config-buttons { margin-left: auto; }
+  :root[lang="fr"] .settings-data-actions button { padding-inline: 2px; }
+}
+
+@media (max-width: 330px) {
+  :root[lang="fr"] .settings-data .settings-data-actions {
+    width: 100%;
+  }
+  :root[lang="fr"] .settings-data {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  :root[lang="fr"] #library-form .type-options {
+    flex-wrap: wrap;
+  }
+}
+
+@media (max-width: 320px) {
+  :root[lang="fr"] .run-status { flex-wrap: nowrap; padding-inline: 5px; }
+  :root[lang="fr"] .status-dot { flex-shrink: 0; }
+}

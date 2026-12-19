@@ -777,6 +777,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   } else if (message.action === "extractData") {
     const currentPageForLog = message.currentPage || 1;
     const originatingTabId = message.originatingTabId;
+    const importId = message.importId;
     console.log(
       `[CS extractData:P${currentPageForLog}] Received request for URL: ${window.location.href} (Originating Tab ID: ${originatingTabId})`
     );
@@ -806,6 +807,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           );
           chrome.runtime.sendMessage({
             action: "extractionFailed",
+            importId,
             error: "Selectors not loaded",
             tabId: originatingTabId,
             page: currentPageForLog,
@@ -848,6 +850,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           chrome.runtime.sendMessage(
             {
               action: "extractedPageData",
+              importId,
               tabId: originatingTabId,
               page: currentPageForLog,
               pageUrl: window.location.href,
@@ -906,6 +909,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
               );
               chrome.runtime.sendMessage({
                 action: "extractionFailed",
+                importId,
                 error: "Timeout waiting for results",
                 tabId: originatingTabId,
                 page: currentPageForLog,
@@ -925,6 +929,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         );
         chrome.runtime.sendMessage({
           action: "extractionFailed",
+          importId,
           error: error.message || "Unknown extraction error",
           tabId: originatingTabId,
           page: currentPageForLog,

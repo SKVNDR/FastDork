@@ -1,0 +1,257 @@
+/* Settings occupy the same 224px panel as the editor. */
+#initialSettingsView {
+  gap: 10px;
+}
+
+#initialSettingsView .settings-hero {
+  min-height: 34px;
+  padding: 0 2px;
+  border: 0;
+  background: transparent;
+}
+
+.settings-brand strong {
+  font-size: 13px;
+  line-height: 1.2;
+}
+
+.settings-brand .settings-version-label {
+  color: var(--fd-muted);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+#settingsMoreButton {
+  anchor-name: --settings-more;
+  min-height: 30px;
+  width: 34px;
+  padding: 0;
+  border-color: var(--fd-border);
+  font-size: 19px;
+  line-height: 1;
+}
+
+#initialSettingsView .settings-toggle-button {
+  min-height: 38px;
+}
+
+#initialSettingsView .settings-sidepanel-card,
+.settings-data {
+  min-height: 50px;
+  padding: 7px 10px;
+}
+
+.settings-data {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid var(--fd-border);
+  border-radius: var(--fd-radius);
+  background: var(--fd-surface);
+}
+
+.settings-data .settings-data-actions {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  width: min(210px, 69%);
+}
+
+.settings-data-actions .settings-backup-button {
+  min-height: 32px;
+  padding: 5px;
+}
+
+#exportMenuButton {
+  anchor-name: --settings-export;
+}
+
+#exportMenuButton::after {
+  content: "";
+  width: 5px;
+  height: 5px;
+  margin: -3px 1px 0 2px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+}
+
+.settings-data:has(:popover-open) #exportMenuButton::after {
+  margin-top: 3px;
+  transform: rotate(225deg);
+}
+
+.settings-data:has(:popover-open) #exportMenuButton,
+.settings-hero:has(:popover-open) #settingsMoreButton {
+  border-color: var(--fd-primary);
+}
+
+.settings-popover {
+  position: fixed;
+  margin: 0;
+  max-width: calc(100vw - 16px);
+  max-height: calc(100dvh - 16px);
+  padding: 5px;
+  border: 1px solid var(--fd-border);
+  border-radius: 10px;
+  background: var(--fd-surface);
+  color: var(--fd-text);
+  box-shadow: 0 4px 16px rgba(47, 49, 55, 0.16);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+#settingsMoreMenu {
+  width: 164px;
+  inset: 100px 12px auto auto;
+}
+
+#settingsMoreMenu button {
+  justify-content: flex-start;
+  width: 100%;
+  min-height: 32px;
+  padding: 6px 9px;
+  gap: 8px;
+  border: 0;
+  border-radius: 5px;
+  font-size: 12px;
+}
+
+#initialSettingsView :is(.settings-toggle-button, .settings-backup-button)::before {
+  width: 16px;
+  height: 16px;
+}
+
+#settingsMoreMenu :is(.tab-link, .settings-reset-button)::before {
+  width: 14px;
+  height: 14px;
+}
+
+#settingsMoreMenu .tab-link::after {
+  margin-left: auto;
+}
+
+#settingsMoreMenu hr {
+  margin: 4px;
+  border: 0;
+  border-top: 1px solid var(--fd-border);
+}
+
+#exportMenu {
+  width: 274px;
+  padding: 12px;
+  inset: auto 12px 60px auto;
+}
+
+@supports (top: anchor(bottom)) {
+  .settings-popover {
+    position-try-fallbacks: flip-block;
+  }
+
+  #settingsMoreMenu {
+    position-anchor: --settings-more;
+    inset: calc(anchor(bottom) + 5px) anchor(right) auto auto;
+  }
+
+  #exportMenu {
+    position-anchor: --settings-export;
+    inset: auto anchor(right) calc(anchor(top) + 5px) auto;
+    max-width: calc(100vw - 32px);
+  }
+}
+
+#exportMenu #backupMode {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+#backupMode legend {
+  margin-bottom: 8px;
+  padding: 0;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+#backupMode label {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 5px;
+  border: 1px solid var(--fd-border);
+  border-radius: 6px;
+  color: var(--fd-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+#backupMode input {
+  flex: none;
+  margin: 0;
+  accent-color: #b45309;
+}
+
+#backupMode label:has(:checked) {
+  border-color: var(--fd-primary);
+  background: var(--fd-primary-soft);
+  color: #904700;
+}
+
+#exportMenu #backupHint {
+  margin: 9px 0;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+#exportMenu #backupDataButton {
+  width: 100%;
+  font-weight: 700;
+}
+
+#initialSettingsView:has(#backupDataStatus:not([hidden])) {
+  gap: 6px;
+}
+
+#initialSettingsView:has(#backupDataStatus:not([hidden])) :is(.settings-sidepanel-card, .settings-data) {
+  min-height: 46px;
+  padding-block: 6px;
+}
+
+@media (max-width: 300px) {
+  #initialSettingsView .settings-hero {
+    flex-wrap: nowrap;
+    gap: 5px;
+  }
+
+  .settings-brand {
+    gap: 5px;
+    flex-wrap: wrap;
+  }
+
+  .settings-brand img {
+    width: 20px;
+    height: 20px;
+  }
+
+  .settings-brand strong { font-size: 12px; }
+  #settingsMoreButton { flex-shrink: 0; }
+
+  .settings-data {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .settings-data .settings-data-actions {
+    width: 100%;
+  }
+
+  #exportMenu #backupMode {
+    grid-template-columns: 1fr;
+  }
+}

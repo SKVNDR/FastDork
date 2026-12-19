@@ -1,173 +1,121 @@
 <!DOCTYPE html>
-<html class="site-config-root">
+<html class="site-config-root" lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Site Configuration - FastDork</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Configure site · FastDork</title>
     <link rel="stylesheet" href="style.css" />
+    <link rel="stylesheet" href="site.css" />
+    <link rel="stylesheet" href="theme.css" />
+    <link rel="stylesheet" href="locale.css" />
+    <script src="Script/locale.js"></script>
+    <script src="Script/theme.js"></script>
   </head>
   <body class="site-config-page">
-    <div class="config-container">
-      <div class="site-config-top">
-        <div class="logo-container">
-          <img src="img/icon.png" alt="FastDork Logo" />
-        </div>
+    <main class="config-container site-form">
+      <header class="site-config-top">
+        <div class="logo-container"><img src="img/icon.png" alt="" /></div>
         <div class="site-config-title-group">
-          <h3 id="modalTitle">Configuration</h3>
-          <span class="site-config-kicker">FastDork site selector</span>
+          <h1 id="modalTitle">Configure site</h1>
+          <span class="site-config-kicker">FastDork · Site settings</span>
         </div>
-      </div>
+      </header>
 
-      <p class="modal-error"></p>
+      <p class="modal-error" role="alert" aria-atomic="true"></p>
 
-      <form id="siteConfigForm" onsubmit="return false;">
+      <form id="siteConfigForm">
         <input type="hidden" id="siteConfigHiddenDomain" />
-
-        <label for="siteDomainInput">Domain:</label>
-        <input
-          type="text"
-          id="siteDomainInput"
-          placeholder="example.com"
-          required
-        />
-        <span class="helper-text manifest-permission-note">
-          New domain? Add it to <code>host_permissions</code> in
-          <code>manifest.json</code> around line 44, then reload the extension.
-        </span>
-
-        <label class="checkbox-label" for="siteUseInSearchEngine">
-          <input type="checkbox" id="siteUseInSearchEngine" />
-          Use as Search Engine (in first tab)?
-        </label>
-        <i class="helper-text"
-          >If checked, this config appears in the 'Search Engine' dropdown and
-          uses the Base URL for searches & import matching. If unchecked, use
-          URL patterns below for import matching.</i
-        >
-
-        <div id="searchEngineFields">
-          <label for="siteBaseUrlInput">Base Search URL:</label>
-          <span class="helper-text"
-            >(Required if 'Use as Search Engine' is checked. E.g.,
-            https://www.google.com/search?q=)</span
-          >
-          <input type="url" id="siteBaseUrlInput" placeholder="https://..." />
-
-          <label for="siteDefaultParamsInput">Default URL Parameters:</label>
-          <span class="helper-text"
-            >(Optional parameters appended to the Base URL. E.g., &filter=0 or
-            &type=Code)</span
-          >
-          <input
-            type="text"
-            id="siteDefaultParamsInput"
-            placeholder="&param=value"
-          />
+        <div class="site-field">
+          <label for="siteDomainInput">Domain</label>
+          <input type="text" id="siteDomainInput" placeholder="example.com" aria-describedby="siteDomainHint"
+            autocapitalize="none" spellcheck="false" required />
+          <span id="siteDomainHint" class="helper-text">New domains require permission in the extension manifest.</span>
         </div>
 
-        <label for="siteLinkSelectorInput">Link Selector(s):</label>
-        <span class="helper-text"
-          >(Required. CSS Selector(s) to find the links/data to extract,
-          comma-separated.)</span
-        >
-        <textarea
-          id="siteLinkSelectorInput"
-          placeholder=".result a, #links > a"
-          required
-          rows="3"
-        ></textarea>
-
-        <label for="siteNextPageSelectorInput">Next Page Selector(s):</label>
-        <span class="helper-text"
-          >(Optional. CSS Selector(s) for the 'Next' button for pagination,
-          comma-separated.)</span
-        >
-        <input
-          type="text"
-          id="siteNextPageSelectorInput"
-          placeholder="a.next, #pagination .next"
-        />
-
-        <label for="siteDataTypeInput">Data Type to Extract:</label>
-        <span class="helper-text"
-          >(Specify whether to extract the link URL ('href') or the visible text
-          ('innerText').)</span
-        >
-        <select id="siteDataTypeInput">
-          <option value="href">Link (href)</option>
-          <option value="innerText">Text (innerText)</option>
-        </select>
-
-        <div id="matchPatternsFields">
-          <label for="siteMatchPatterns"
-            >URL Match Pattern(s) for Import:</label
-          >
-          <span class="helper-text"
-            >(Used for 'Import' button if not a Search Engine. One simple text
-            pattern per line. E.g., `hackerone.com/reports/`,
-            `exploit-db.com/search`)</span
-          >
-          <textarea
-            id="siteMatchPatterns"
-            placeholder="https://example.com/results?*&#10;/specific/path/"
-            rows="3"
-          ></textarea>
+        <div class="site-mode">
+          <label class="checkbox-label" for="siteUseInSearchEngine">
+            <input type="checkbox" id="siteUseInSearchEngine" aria-describedby="siteSearchEngineHint" />
+            <span>Use as a search engine
+              <span id="siteSearchEngineHint" class="helper-text">Switching this off keeps your saved URL and parameters.</span>
+            </span>
+          </label>
+          <div id="searchEngineFields">
+            <div class="site-url-fields">
+              <div class="site-field">
+                <label for="siteBaseUrlInput">Base URL</label>
+                <input type="url" id="siteBaseUrlInput" placeholder="https://..." aria-describedby="siteBaseUrlHint" spellcheck="false" />
+                <span id="siteBaseUrlHint" class="helper-text">Required for search engines.</span>
+              </div>
+              <div class="site-field">
+                <label for="siteDefaultParamsInput">URL parameters</label>
+                <input type="text" id="siteDefaultParamsInput" aria-describedby="siteDefaultParamsHint" spellcheck="false" />
+                <span id="siteDefaultParamsHint" class="helper-text">Optional.</span>
+              </div>
+            </div>
+          </div>
         </div>
 
-        <div id="captchaDetectionFields">
-          <label for="siteCaptchaUrlPatterns">CAPTCHA URL Pattern(s):</label>
-          <span class="helper-text"
-            >(Optional. One URL substring per line. If the page URL contains one
-            of these patterns, FastDork pauses import as CAPTCHA-blocked.)</span
-          >
-          <textarea
-            id="siteCaptchaUrlPatterns"
-            placeholder="/turing/captcha&#10;/captcha"
-            rows="2"
-          ></textarea>
-
-          <label for="siteCaptchaTextPatterns">CAPTCHA Text Pattern(s):</label>
-          <span class="helper-text"
-            >(Optional. One text snippet per line. Matching is
-            case-insensitive and accent-insensitive.)</span
-          >
-          <textarea
-            id="siteCaptchaTextPatterns"
-            placeholder="verify you are human&#10;enter the characters you see"
-            rows="2"
-          ></textarea>
-
-          <label for="siteCaptchaSelectors">CAPTCHA Selector(s):</label>
-          <span class="helper-text"
-            >(Optional. One CSS selector per line for CAPTCHA/challenge
-            elements.)</span
-          >
-          <textarea
-            id="siteCaptchaSelectors"
-            placeholder="iframe[src*=&quot;captcha&quot;]&#10;[id*=&quot;captcha&quot; i]"
-            rows="2"
-          ></textarea>
+        <div class="site-field">
+          <label for="siteLinkSelectorInput">Link selectors</label>
+          <textarea id="siteLinkSelectorInput" aria-describedby="siteLinkSelectorHint" spellcheck="false" required rows="2"></textarea>
+          <span id="siteLinkSelectorHint" class="helper-text">Separate multiple selectors with commas.</span>
         </div>
+
+        <div class="site-field">
+          <label for="siteDataTypeInput">Data type</label>
+          <select id="siteDataTypeInput" aria-describedby="siteDataTypeHint">
+            <option value="href">Link URL</option>
+            <option value="innerText">Visible text</option>
+          </select>
+          <span id="siteDataTypeHint" class="helper-text">Choose the format of saved results.</span>
+        </div>
+
+        <details id="siteAdvanced">
+          <summary>Advanced</summary>
+          <div class="site-advanced-content">
+            <div class="site-field">
+              <label for="siteNextPageSelectorInput">Next page selectors</label>
+              <input type="text" id="siteNextPageSelectorInput" aria-describedby="siteNextPageSelectorHint" spellcheck="false" />
+              <span id="siteNextPageSelectorHint" class="helper-text">Optional. Separate multiple selectors with commas.</span>
+            </div>
+
+            <div id="matchPatternsFields">
+              <div class="site-field">
+                <label for="siteMatchPatterns">URL match patterns</label>
+                <textarea id="siteMatchPatterns" aria-describedby="siteMatchPatternsHint" spellcheck="false" rows="2"></textarea>
+                <span id="siteMatchPatternsHint" class="helper-text">One pattern per line.</span>
+              </div>
+            </div>
+
+            <fieldset id="captchaDetectionFields">
+              <legend>CAPTCHA settings</legend>
+              <div class="site-field">
+                <label for="siteCaptchaUrlPatterns">URL patterns</label>
+                <textarea id="siteCaptchaUrlPatterns" aria-describedby="siteCaptchaUrlHint" spellcheck="false" rows="2"></textarea>
+                <span id="siteCaptchaUrlHint" class="helper-text">One pattern per line.</span>
+              </div>
+              <div class="site-field">
+                <label for="siteCaptchaTextPatterns">Text patterns</label>
+                <textarea id="siteCaptchaTextPatterns" aria-describedby="siteCaptchaTextHint" rows="2"></textarea>
+                <span id="siteCaptchaTextHint" class="helper-text">One phrase per line. Case and accents are ignored.</span>
+              </div>
+              <div class="site-field">
+                <label for="siteCaptchaSelectors">Selectors</label>
+                <textarea id="siteCaptchaSelectors" aria-describedby="siteCaptchaSelectorsHint" spellcheck="false" rows="2"></textarea>
+                <span id="siteCaptchaSelectorsHint" class="helper-text">One CSS selector per line.</span>
+              </div>
+            </fieldset>
+          </div>
+        </details>
       </form>
 
       <div class="button-group">
-        <button id="btnSaveSiteConfig" class="xs">Save Configuration</button>
-        <button
-          id="btnCloseConfigTab"
-          type="button"
-          class="xs secondary-button"
-        >
-          Cancel / Close
-        </button>
-        <button
-          id="btnDeleteSiteConfigModal"
-          type="button"
-          class="xs danger-button"
-        >
-          Delete/Reset
-        </button>
+        <button id="btnDeleteSiteConfigModal" type="button" class="xs danger-button">Delete or reset</button>
+        <button type="button" id="btnReloadSiteConfig" class="xs secondary-button" hidden>Reload saved configuration</button>
+        <button id="btnCloseConfigTab" type="button" class="xs secondary-button">Cancel</button>
+        <button type="submit" form="siteConfigForm" id="btnSaveSiteConfig" class="xs">Save Configuration</button>
       </div>
-    </div>
-<script src="Script/siteconfig.js"></script>
+    </main>
+    <script src="Script/siteconfig.js"></script>
   </body>
 </html>

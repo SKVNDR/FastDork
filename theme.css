@@ -1,0 +1,207 @@
+/* Share the existing light palette with the extension's components. */
+:root {
+  --fd-ink: var(--fd-text);
+  --fd-subtle: var(--fd-muted);
+  --fd-accent: var(--fd-primary);
+}
+
+#appearance-button {
+  display: flex;
+  align-items: center;
+}
+
+#appearance-button::before {
+  content: "";
+  width: 14px;
+  height: 14px;
+  border: 1.5px solid currentColor;
+  border-radius: 50%;
+  box-sizing: border-box;
+  background: linear-gradient(90deg, currentColor 50%, transparent 50%);
+}
+
+#appearance-button::after {
+  content: "›";
+  margin-left: auto;
+  font-size: 15px;
+}
+
+#appearance-menu {
+  inset: auto;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%,-50%);
+  width: 284px;
+  padding: 14px;
+  font-size: 12px;
+}
+
+#appearance-menu fieldset {
+  display: flex;
+  gap: 5px;
+  padding: 0;
+  margin: 0 0 10px;
+  border: none;
+  min-width: 0;
+}
+#appearance-menu legend {
+  margin-bottom: 10px;
+  font-size: 14px;
+  font-weight: 700;
+}
+#appearance-menu fieldset label {
+  flex: 1;
+  cursor: pointer;
+  position: relative;
+}
+#appearance-menu input { opacity: 0; position: absolute; }
+#appearance-menu label span {
+  display: block;
+  padding: 8px 0;
+  border-radius: 6px;
+  border: 1px solid var(--fd-border);
+  text-align: center;
+  font-weight: 600;
+}
+#appearance-menu input:checked + span {
+  background: var(--fd-primary-soft);
+  color: var(--fd-warm-text, #904700);
+  border-color: var(--fd-primary);
+}
+#appearance-menu label:has(input:checked:focus-visible) { outline: none; }
+#appearance-menu input:focus-visible + span {
+  outline: 2px solid var(--fd-warm-text,#994900);
+  outline-offset: -2px;
+}
+#language-label { font-weight: 600; }
+#language { width: 100%; margin-top: 5px; }
+#language-status { margin: 6px 0 0; line-height: 1.3; color: var(--fd-muted); }
+#appearance-done {
+  width: 100%;
+  margin-top: 12px;
+  color: white;
+  background: #be5000;
+  border-color: #b24900;
+}
+#appearance-done:enabled:hover { background: #a84300; }
+
+/* Preserve the header's gray, orange and white in both themes. */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --fd-bg: #191b20;
+  --fd-surface: #25282f;
+  --fd-surface-soft: #1e2128;
+  --fd-text: #f3f5f8;
+  --fd-muted: #bbc3d1;
+  --fd-secondary: #e0e5ee;
+  --fd-border: #484f5e;
+  --fd-border-strong: #818a9c;
+  --fd-primary-soft: #42311e;
+  --fd-danger: #ff9a9f;
+  --fd-danger-soft: #43262e;
+  --fd-success: #87dbac;
+  --fd-success-soft: #173a2e;
+  --fd-hover: #353b46;
+  --fd-warm-text: #ffc470;
+  --fd-blue-text: #a4caff;
+}
+
+/* Keep overrides limited to colors that were literal in the light stylesheet. */
+:root[data-theme="dark"] {
+  & button:disabled,
+  & .disabled-button,
+  & #go.go-button-inactive {
+    background: #2b2f37;
+    color: #a6afbe;
+    border-color: var(--fd-border);
+  }
+
+  & :where(.back-settings, .settings-popover button, #settingsMoreButton,
+           .settings-toggle-button, .settings-backup-button, .site-config-buttons button,
+           .secondary-button, #settingsModalButtons .standard):enabled:hover,
+  & :is(#list-tab2, #list-tab1, #searchengine-select, #select-mod) option:enabled:hover:not(:checked) {
+    background: var(--fd-hover);
+  }
+
+  & :is(button:not(.icetab), a, input, select, textarea, #siteAdvanced summary):focus-visible,
+  & .settings-popover label:has(input:checked:focus-visible),
+  & .sidepanel-switch input:focus-visible + .sidepanel-slider {
+    outline-color: var(--fd-warm-text);
+  }
+
+  & :is(#createlist, #btnAddSiteConfig, #save):enabled:hover {
+    background: #553b1d;
+  }
+
+  & :is(#clear, #deletelist, #discardDraft, .settings-reset-button, .danger-button):enabled:hover {
+    background: #5a2c36;
+  }
+
+  & .btn-import:enabled:hover { background: #224d3f; }
+  & #clear { color: var(--fd-danger); }
+  & #paste:enabled:hover { background: var(--fd-primary-soft); }
+
+  & .modal-overlay { background: rgb(0 0 0 / 54%); }
+  & :is(.settings-popover, .quick-help, .modal-content) {
+    box-shadow: 0 6px 20px rgb(0 0 0 / 32%);
+  }
+
+  & #settingsModalButtons .confirm {
+    background: #b42318;
+    border-color: #ef7269;
+    color: white;
+  }
+  & #settingsModalButtons .confirm:hover { background: #921e15; }
+
+  & :is(#btnSaveSiteConfig, #restoreBackup):enabled,
+  & #settingsModalButtons .standard:only-child:enabled {
+    color: white;
+    background: #b45309;
+    border-color: #ed8e00;
+    &:hover { background: #9c4608; }
+  }
+
+  /* The editor and the list form share the same category colors. */
+  & :is(.dork-type, #editor-list-type[data-type="dork"]) {
+    --type-bg: var(--fd-primary-soft);
+    --type-border: #b27627;
+    --type-text: var(--fd-warm-text);
+  }
+
+  & :is(.result-type, #editor-list-type[data-type="result"]) {
+    --type-bg: #1b3555;
+    --type-border: #497bb4;
+    --type-text: var(--fd-blue-text);
+  }
+
+  & #editor-list-type[data-type] {
+    background: var(--type-bg);
+    border-color: var(--type-border);
+    color: var(--type-text);
+  }
+
+  & .type-options label:not(:has(:checked)):not(:hover),
+  & .sidepanel-slider {
+    background: var(--fd-surface);
+  }
+
+  & .sidepanel-switch input:checked + .sidepanel-slider {
+    border-color: var(--fd-primary);
+    background: var(--fd-primary);
+    &::before { background: var(--fd-bg); }
+  }
+
+  & #list-tab2 optgroup[label="Result lists"] { color: var(--fd-blue-text); }
+  & #list-tab2 optgroup[label="Dork lists"],
+  & #list-tab2 option[data-draft]::after,
+  & #editor-draft-status,
+  & #backupMode label:has(:checked),
+  & #siteAdvanced summary,
+  & .restore-page details summary {
+    color: var(--fd-warm-text);
+  }
+
+  & :is(#restoreModes, #backupMode, .site-mode) input {
+    accent-color: var(--fd-primary);
+  }
+}
