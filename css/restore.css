@@ -65,6 +65,7 @@
 #restoreModes label:has(:disabled) { cursor: auto; }
 #restoreModes label:has(:disabled) small { font-weight: 400; }
 
+.list-impact,
 #changeCounts,
 .backup-copy {
   display: flex;
@@ -73,7 +74,14 @@
   align-items: center;
 }
 
-#changeCounts:not(:empty) { margin: 6px 0 10px; }
+.list-impact {
+  margin: 6px 0;
+  column-gap: 12px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.list-impact strong { font-weight: 600; }
 
 #changeCounts span,
 #backupLists span {
@@ -102,9 +110,54 @@
   --change-fg: var(--fd-danger);
 }
 
-#backupLists li { align-items: center; }
-#backupLists bdi { min-width: 0; }
-#backupLists span { margin-left: auto; }
+.comparison {
+  max-height: 224px;
+  margin-top: 6px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--fd-border);
+  border-radius: var(--fd-radius);
+}
+
+.comparison:focus-visible {
+  outline: 2px solid var(--fd-warm-text, #925400);
+  outline-offset: 2px;
+}
+
+.comparison table {
+  width: 100%;
+  table-layout: fixed;
+  border-spacing: 0;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.comparison th,
+.comparison td {
+  padding: 6px 8px;
+  text-align: center;
+  font-weight: 500;
+}
+
+.comparison th { font-weight: 600; }
+.comparison th:first-child { width: 37%; text-align: left; }
+.comparison th:last-child { width: 23%; }
+.comparison thead th {
+  position: sticky;
+  top: 0;
+  background: var(--fd-surface-soft);
+  color: var(--fd-muted);
+  border-bottom: 1px solid var(--fd-border);
+}
+
+#backupLists tr + tr > * { border-top: 1px solid var(--fd-border); }
+#backupLists small {
+  display: block;
+  margin-top: 2px;
+  color: var(--fd-muted);
+  font-size: 12px;
+}
+
 #backupPreview .preview-items { overscroll-behavior: contain; }
 
 #replaceSummary {
@@ -178,6 +231,10 @@
 
 @media (max-width: 480px) {
   .site-config-page .restore-page { margin-top: 0; }
+  .comparison th, .comparison td { padding-inline: 3px; }
+  .comparison th:first-child { width: 28%; }
+  .comparison th:last-child { width: 28%; }
+  #backupLists span { padding-inline: 3px; }
   #backupDrop { padding: 10px; }
   #chooseFile, #saveBeforeRestore {
     width: 100%;

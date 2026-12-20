@@ -14,6 +14,18 @@
   }
 
   const labels = {
+    "Favorites": "Favoris",
+    "List actions": "Actions de la liste",
+    "Deleted list": "Liste supprimée",
+    "Undo": "Annuler",
+    "Dismiss": "Fermer",
+    "Close": "Fermer",
+    "Drafts": "Brouillons",
+    "Keep drafts after restart": "Conserver les brouillons après redémarrage",
+    "When enabled, unsaved text stays on this device until saved or discarded. Drafts are excluded from backups.": "Cette option conserve le texte sur cet appareil jusqu’à l’enregistrement ou l’abandon du brouillon. Les sauvegardes excluent les brouillons.",
+    "Use the extension popup or side panel to open tabs.": "Ouvre les onglets depuis la popup ou le panneau latéral.",
+    "Save or discard this draft first. Check Settings → ⋯ → Drafts.": "Enregistre ou abandonne le brouillon dans Réglages → ⋯ → Brouillons.",
+    "Could not delete the list. Check available storage and try again.": "Suppression impossible. Vérifie l’espace disponible puis réessaie.",
     "FastDork sections": "Rubriques de FastDork",
     "FastDork · List editor": "FastDork · Éditeur de listes",
     "Edit List": "Éditeur",
@@ -105,7 +117,7 @@
     "Name": "Nom",
     "List name": "Nom de la liste",
     "Create": "Créer",
-    "Up to 15 letters, numbers or hyphens": "15 lettres, chiffres ou tirets maximum",
+    "Up to 50 characters": "50 caractères maximum",
     "Delete list": "Supprimer la liste",
     "Delete": "Supprimer",
     "Edit": "Modifier",
@@ -125,7 +137,6 @@
     "Starting...": "Démarrage…",
 
     // Popup notices and confirmation dialogs.
-    "Invalid list name (A-Z, a-z, 0-9, -, max 15 chars, avoid reserved prefixes).": "Choisis un nom de 1 à 15 caractères (lettres non accentuées, chiffres ou tirets), sans préfixe réservé.",
     "UI Error: Cannot create list.": "Impossible de créer la liste.",
     "List created": "Liste créée",
     "List deleted": "Liste supprimée",

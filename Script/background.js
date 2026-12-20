@@ -425,7 +425,7 @@ function equalData(left, right) {
 
 function validateListKey(listKey, creating = false) {
   if (typeof listKey !== "string" || !listKey.startsWith("List-") ||
-    (creating && !/^List-[DR]-[a-zA-Z0-9-]{1,15}$/.test(listKey))) {
+    (creating && (!/^List-[DR]-/.test(listKey) || !fdListNames.valid(listKey.slice(7))))) {
     throw dataConflict("INVALID_LIST", "Invalid list key.");
   }
 }
@@ -493,44 +493,54 @@ async function cancelListDependentImports(listKey) {
   if (dependsOnList) await cancelDataDependentImports();
 }
 
+const DRAFT_KEY = /^editorDraft-(panel|popup|tab)-\d+-(List-.+)$/;
+
+function draftLists(records) {
+  return new Set(Object.keys(records).map(key => DRAFT_KEY.exec(key)?.[2]).filter(Boolean));
+}
+
+function checkListCapacity(data, items) {
+  const keys = Object.keys(data).filter(key => key.startsWith("List-"));
+  if (keys.length >= BACKUP_LIMITS.lists || keys.reduce(
+    (sum, key) => sum + countBackupLines(data[key]), countBackupLines(items)
+  ) > BACKUP_LIMITS.totalLines) {
+    throw dataConflict("LIST_LIMIT", "This list would exceed the backup limits.");
+  }
+}
+
 // Local file management shares the editor's write queue and revision checks.
 // The caller supplies the new name only. The stored text is the source of truth.
 async function copySavedList(message, snapshot) {
   const { listKey, newName, action } = message;
   const rename = action === "renameList";
   const prefix = listKey.match(/^List-(?:[DR]-)?/)[0];
-  if (typeof newName !== "string" || !/^[a-zA-Z0-9-]{1,15}$/.test(newName) ||
-      /^(?:List-[DR]-|tab2Save-|saveOption|userSite|defaultSite|DATA_RESULT)/.test(newName) ||
-      (prefix === "List-" && /^[DR]-/.test(newName)) || !isTextList(snapshot.items)) {
+  if (!fdListNames.valid(newName) || !isTextList(snapshot.items)) {
     throw dataConflict("INVALID_LIST", "Invalid list name or contents.");
+  }
+  // An old, uncategorized key must not turn into a Dork or Result key.
+  if (prefix === "List-" && /^[DR]-/.test(newName)) {
+    throw dataConflict("LEGACY_LIST_NAME", "This name would change the list type.");
   }
   const destination = prefix + newName;
   const data = await getStorageData(null);
   if (Object.hasOwn(data, destination)) throw dataConflict("LIST_EXISTS", "This list already exists.");
   const session = await chrome.storage.session.get(null);
-  const drafts = Object.keys(session).filter(k => /^editorDraft-(panel|popup)-\d+-/.test(k))
-    .map(k => k.replace(/^editorDraft-(panel|popup)-\d+-/, ""));
-  if (drafts.includes(destination) || (rename && drafts.includes(listKey))) {
+  const drafts = draftLists({ ...data, ...session });
+  if (drafts.has(destination) || (rename && drafts.has(listKey))) {
     throw dataConflict("LIST_DRAFT", "Save or discard the draft for this list first.");
   }
   if (rename && (Object.values(pendingImports).some(info => info.resultListKey === listKey) ||
       [...validatingImportDestinations].some(entry => entry.listKey === listKey))) {
     throw dataConflict("LIST_BUSY", "This list is currently in use.");
   }
-  if (!rename) {
-    const keys = Object.keys(data).filter(key => key.startsWith("List-"));
-    if (keys.length >= BACKUP_LIMITS.lists || keys.reduce(
-      (sum, key) => sum + countBackupLines(data[key]), countBackupLines(snapshot.items)
-    ) > BACKUP_LIMITS.totalLines) {
-      throw dataConflict("LIST_LIMIT", "This copy would exceed the backup limits.");
-    }
-  }
+  if (!rename) checkListCapacity(data, snapshot.items);
   const revision = newDataToken();
   const updatedAt = new Date().toISOString();
   const next = {
     [destination]: snapshot.items, [LIST_REVISION_PREFIX + destination]: revision,
     [getListUpdatedAtStorageKey(destination)]: updatedAt,
   };
+  if (rename && data["favorite-" + listKey]) next["favorite-" + destination] = true;
   const savedKeys = Object.keys(next);
   const prefs = rename ? Object.keys(data).filter(k =>
     (k.startsWith("tab2Save-") || k === "list-save-tab1") && data[k] === listKey) : [];
@@ -539,7 +549,7 @@ async function copySavedList(message, snapshot) {
   await setStorageData(next);
   if (rename) {
     try {
-      await removeStorageData([listKey, LIST_REVISION_PREFIX + listKey, getListUpdatedAtStorageKey(listKey)]);
+      await removeStorageData([listKey, LIST_REVISION_PREFIX + listKey, getListUpdatedAtStorageKey(listKey), "favorite-" + listKey]);
     } catch (error) {
       const restore = [...prefs, ...savedKeys].filter(k => Object.hasOwn(data, k));
       if (restore.length) await setStorageData(Object.fromEntries(restore.map(k => [k, data[k]])));
@@ -556,6 +566,33 @@ function mutateList(message) {
     const { listKey, action } = message;
     const snapshot = await listSnapshotInQueue(listKey);
     if (action === "getListSnapshot") return snapshot;
+    const pinKey = "favorite-" + listKey;
+    if (action === "setFavorite") {
+      if (!snapshot.exists || typeof message.pinned !== "boolean") {
+        throw dataConflict("LIST_CONFLICT", "The list is unavailable.");
+      }
+      if (message.pinned) await setStorageData({ [pinKey]: true });
+      else await removeStorageData(pinKey);
+      return { pinned: message.pinned };
+    }
+    if (action === "undoDelete" || action === "forgetDelete") {
+      const { deletedList } = await chrome.storage.session.get("deletedList");
+      if (!deletedList || deletedList.listKey !== listKey || deletedList.token !== message.token) {
+        throw dataConflict("UNDO_EXPIRED", "Deletion no longer available.");
+      }
+      if (action === "undoDelete") {
+        if (snapshot.exists) throw dataConflict("LIST_EXISTS", "This name is in use.");
+        checkListCapacity(await getStorageData(null), deletedList.items);
+        await setStorageData({
+          [listKey]: deletedList.items,
+          [LIST_REVISION_PREFIX + listKey]: newDataToken(),
+          [getListUpdatedAtStorageKey(listKey)]: new Date().toISOString(),
+          ...(deletedList.pinned ? { [pinKey]: true } : {}),
+        });
+      }
+      await chrome.storage.session.remove("deletedList");
+      return { listKey };
+    }
     if (action === "createList") {
       if (snapshot.exists) throw dataConflict("LIST_EXISTS", "This list already exists.");
     } else if (!snapshot.exists || snapshot.revision !== message.expectedRevision ||
@@ -566,14 +603,27 @@ function mutateList(message) {
       return copySavedList(message, snapshot);
     }
     if (action === "deleteList") {
-      await cancelListDependentImports(listKey);
       const allData = await getStorageData(null);
+      const session = await chrome.storage.session.get(null);
+      if (draftLists({ ...allData, ...session }).has(listKey)) {
+        throw dataConflict("LIST_DRAFT", "Save or discard this draft first.");
+      }
       const preferences = Object.keys(allData).filter((key) =>
         (key.startsWith("tab2Save-") || key === "list-save-tab1") && allData[key] === listKey
       );
-      await removeStorageData([
-        listKey, `${LIST_REVISION_PREFIX}${listKey}`, getListUpdatedAtStorageKey(listKey), ...preferences,
-      ]);
+      // Reserve space for undo before removing anything. No durable trash.
+      const deletedList = { listKey, items: snapshot.items, pinned: !!allData[pinKey], token: newDataToken() };
+      await chrome.storage.session.set({ deletedList });
+      try {
+        await cancelListDependentImports(listKey);
+        await removeStorageData([
+          listKey, LIST_REVISION_PREFIX + listKey, getListUpdatedAtStorageKey(listKey), pinKey, ...preferences,
+        ]);
+      } catch (error) {
+        if (session.deletedList) await chrome.storage.session.set({ deletedList: session.deletedList });
+        else await chrome.storage.session.remove("deletedList");
+        throw error;
+      }
       return { exists: false, items: [], revision: null, updatedAt: null, deleted: true };
     }
     const items = action === "createList" ? [] : message.items;
@@ -640,7 +690,7 @@ function viewDataRequest(message) {
   return serializeDataMutation(async () => {
     const { dataResetRevision, ...preferences } = await getStorageData([
       STORAGE_KEYS.DATA_RESET_REVISION, "saveTargetCheckboxState", "saveOption",
-      "list-save-tab1", "sidePanelEnabled",
+      "list-save-tab1", "sidePanelEnabled", "keepDrafts",
     ]);
     const revision = dataResetRevision ?? null;
     if (message.action === "getViewData") return { revision, preferences };
@@ -648,13 +698,52 @@ function viewDataRequest(message) {
       throw dataConflict("STALE_VIEW", "The data was replaced in another window.");
     }
     const { key, kind, draft, enabled, options, selectedList } = message;
-    if (kind === "draft" && typeof key === "string" && /^editorDraft-(panel|popup)-\d+-List-.+$/.test(key)) {
-      if (draft === null) await chrome.storage.session.remove(key);
+    const drafts = preferences.keepDrafts ? chrome.storage.local : chrome.storage.session;
+    if (kind === "draft" && typeof key === "string" && DRAFT_KEY.test(key)) {
+      if (draft === null) await drafts.remove(key);
       else if (typeof draft?.value === "string" && typeof draft.revision === "string" && isTextList(draft.items)) {
-        await chrome.storage.session.set({ [key]: {
+        await drafts.set({ [key]: {
           resetRevision: revision, value: draft.value, revision: draft.revision, items: draft.items,
+          changedAt: Date.now(), token: newDataToken(),
         } });
       } else throw new Error("Invalid draft.");
+    } else if (kind === "keepDrafts" && typeof enabled === "boolean") {
+      if (enabled === !!preferences.keepDrafts) return {};
+      const records = Object.fromEntries(Object.entries(await drafts.get(null)).filter(([k]) => DRAFT_KEY.test(k)));
+      // Publish the preference together with the local copies. Keep the
+      // previous store authoritative if the target has insufficient space.
+      const localKeys = ["keepDrafts", ...Object.keys(records)];
+      const sessionKeys = Object.keys(records);
+      if (enabled) await setStorageData({ ...records, keepDrafts: true });
+      else if (sessionKeys.length) await chrome.storage.session.set(records);
+      try {
+        if (!enabled) await removeStorageData(localKeys);
+        else if (sessionKeys.length) await chrome.storage.session.remove(sessionKeys);
+      } catch (error) {
+        if (enabled) await removeStorageData(localKeys);
+        else if (sessionKeys.length) await chrome.storage.session.remove(sessionKeys);
+        throw error;
+      }
+    } else if (kind === "resumeDraft" && typeof key === "string" && DRAFT_KEY.test(key)) {
+      const target = message.destination;
+      if (typeof target !== "string" || DRAFT_KEY.exec(target)?.[2] !== DRAFT_KEY.exec(key)[2]) {
+        throw new Error("Invalid destination.");
+      }
+      const records = await drafts.get([key, target]);
+      const saved = records[key];
+      if (!saved || saved.resetRevision !== revision || saved.token !== message.token ||
+          (key !== target && records[target])) {
+        throw dataConflict("LIST_DRAFT", "Check drafts before resuming.");
+      }
+      if (target !== key) {
+        await drafts.set({ [target]: saved });
+        try { await drafts.remove(key); }
+        catch (error) {
+          await drafts.remove(target);
+          throw error;
+        }
+      }
+      return { saved };
     } else if (kind === "panel" && typeof enabled === "boolean") {
       await setStorageData({ sidePanelEnabled: enabled });
       panelRequest++;
@@ -2118,7 +2207,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       .catch(error => sendResponse({ success: false, code: error.code, error: error.message }));
     return true;
   }
-  if (["getListSnapshot", "createList", "saveListSnapshot", "deleteList", "renameList", "duplicateList", "mutateSiteConfiguration"].includes(message.action)) {
+  if (["getListSnapshot", "createList", "saveListSnapshot", "deleteList", "renameList", "duplicateList",
+       "setFavorite", "undoDelete", "forgetDelete", "mutateSiteConfiguration"].includes(message.action)) {
     const pages = message.action === "mutateSiteConfiguration"
       ? ["FastDork.html", "siteconfig.html"] : ["FastDork.html"];
     if (!requireLocalMutationSender(message, sender, sendResponse, pages)) return false;
@@ -3552,7 +3642,7 @@ function readBackup(text, mode = "lists", { listsOnlyExport = false } = {}) {
     // Existing users may have historical category names and spaces.
     if (key.startsWith("List-")) {
       const name = key.replace(/^List-(?:[RD]-)?/, "");
-      if (!name.trim() || /[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/.test(name)) {
+      if (!name.trim() || /[\u0000-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069]/.test(name)) {
         throw new Error("The backup contains an empty or invalid list name.");
       }
       if (!isTextList(value)) invalid();
@@ -3620,7 +3710,7 @@ async function restoreBackupInQueue(message) {
   const previewId = Array.from(new Uint8Array(digest)).join("-");
   // Only new list keys can be written by a shared file. A deleted list may
   // still have a recoverable draft with the same name in another window.
-  const reserved = new Set(drafts.map(key => key.replace(/^editorDraft-(?:panel|popup)-\d+-/, "")));
+  const reserved = draftLists({ ...previous, ...session });
   const additions = backup.listKeys.filter(key => !Object.hasOwn(previous, key) && !reserved.has(key));
   const currentLists = keys.filter(key => key.startsWith("List-"));
   if (mode === "lists" && additions.length) {
@@ -3644,7 +3734,8 @@ async function restoreBackupInQueue(message) {
       added: additions.length, skipped: backup.listKeys.length - additions.length,
       siteDetails: backup.siteDetails, totalLines: backup.totalLines,
       listDetails: backup.listKeys.map(key => ({ key, skipped: mode === "lists" && !additions.includes(key) })),
-      currentLists: currentLists.length, drafts: drafts.length,
+      listComparison: compareBackupLists(backup, previous, currentLists, additions, mode),
+      currentLists: currentLists.length, drafts: drafts.length + keys.filter(key => DRAFT_KEY.test(key)).length,
       currentListKeys: mode === "full" ? currentLists : [],
     };
   }
@@ -3677,6 +3768,7 @@ async function restoreBackupInQueue(message) {
 
 function isReplaceableDataKey(key) {
   return typeof key === "string" && (
+    key === "keepDrafts" || DRAFT_KEY.test(key) || key.startsWith("favorite-List-") ||
     key.startsWith("List-") || key.startsWith(LIST_REVISION_PREFIX) ||
     key.startsWith(LIST_UPDATED_AT_PREFIX) || key.startsWith("tab2Save-") ||
     ["saveOption", "list-save-tab1", "saveTargetCheckboxState", "sidePanelEnabled"].includes(key) ||
@@ -3687,7 +3779,7 @@ function isReplaceableDataKey(key) {
 async function clearLocalSessionData() {
   const session = await chrome.storage.session.get(null);
   const keys = Object.keys(session).filter(key =>
-    key === LAST_IMPORT_ACTIVITY_KEY || key.startsWith("editorDraft-")
+    key === LAST_IMPORT_ACTIVITY_KEY || key === "deletedList" || key.startsWith("editorDraft-")
   );
   if (keys.length) await chrome.storage.session.remove(keys);
   return Object.fromEntries(keys.map(key => [key, session[key]]));
@@ -3842,7 +3934,7 @@ async function setupDefaultDataInQueue(forceReset = false) {
         ],
       };
       const defaultResultLists = {
-        "List-R-Exam": [],
+        "List-R-Result": [],
       };
 
       const defaultSiteSelectors = {
@@ -4059,6 +4151,22 @@ async function restoreCompletionIconIfNeeded(context = "restoreCompletionIconIfN
   }
 }
 
+async function rememberInstalledVersion() {
+  const version = chrome.runtime.getManifest?.()?.version;
+  if (!version) return;
+  const { installedVersion, defaultsInitialized } = await chrome.storage.local.get([
+    "installedVersion", "defaultsInitialized",
+  ]);
+  if (installedVersion === version) return;
+  // An unpacked build may change between browser sessions without an
+  // onInstalled event. Before v1.1 only the initialization flag was stored.
+  const upgraded = !!installedVersion || defaultsInitialized === true;
+  await chrome.storage.local.set({
+    installedVersion: version,
+    ...(upgraded ? { pendingReleaseNotes: version } : {}),
+  });
+}
+
 chrome.runtime.onInstalled.addListener((details) => {
   if (details.reason === "install" || details.reason === "update") {
     console.log(`FastDork ${details.reason} detected.`);
@@ -4076,6 +4184,57 @@ chrome.runtime.onStartup.addListener(() => {
 });
 
 console.log("FastDork Background Script Loaded and Listener Attached.");
-startupStateReady = serializeDataMutation(initializeAbandonedImportState)
+startupStateReady = serializeDataMutation(async () => {
+  await rememberInstalledVersion().catch(ignoreExpectedRuntimeError);
+  await initializeAbandonedImportState();
+})
   .catch(error => console.error("Could not complete local storage recovery:", error));
 restoreCompletionIconIfNeeded("backgroundLoaded");
+
+// Use the very same snapshot as the confirmation. The preview needs counts,
+// never a copy of the user's saved text. A damaged old list must not block recovery.
+function compareBackupLists(backup, previous, currentLists, additions, mode) {
+  function savedLines(items) {
+    if (!isTextList(items)) return null;
+    try { return countBackupLines(items); } catch { return null; }
+  }
+  const rows = backup.listKeys.map(key => {
+    const saved = previous[key];
+    const incoming = backup.data[key];
+    const row = { key, current: savedLines(saved), file: countBackupLines(incoming) };
+    if (mode === "lists" && !additions.includes(key)) {
+      return { ...row, change: "skip", draft: !Object.hasOwn(previous, key) };
+    }
+    if (!Object.hasOwn(previous, key)) return { ...row, change: "add" };
+    if (row.current === null) return { ...row, change: "replace" };
+    if (saved.length === incoming.length && saved.every((item, i) => item === incoming[i])) {
+      return { ...row, change: "keep" };
+    }
+    // Count duplicate and multiline entries correctly, even when the totals match.
+    const remaining = new Map();
+    for (const entry of saved) {
+      for (const line of entry.split(/\r\n?|\n/)) {
+        remaining.set(line, (remaining.get(line) || 0) + 1);
+      }
+    }
+    let shared = 0;
+    for (const entry of incoming) {
+      for (const line of entry.split(/\r\n?|\n/)) {
+        const n = remaining.get(line);
+        if (n) {
+          shared++;
+          remaining.set(line, n - 1);
+        }
+      }
+    }
+    return { ...row, change: "replace", added: row.file - shared, removed: row.current - shared };
+  });
+  if (mode === "full") {
+    for (const key of currentLists) {
+      if (!Object.hasOwn(backup.data, key)) {
+        rows.push({ key, change: "remove", current: savedLines(previous[key]), file: null });
+      }
+    }
+  }
+  return rows;
+}

@@ -4,12 +4,13 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Import data · FastDork</title>
-    <link rel="stylesheet" href="style.css" />
-    <link rel="stylesheet" href="theme.css" />
-    <link rel="stylesheet" href="restore.css" />
-    <link rel="stylesheet" href="locale.css" />
+    <link rel="stylesheet" href="css/style.css" />
+    <link rel="stylesheet" href="css/theme.css" />
+    <link rel="stylesheet" href="css/restore.css" />
+    <link rel="stylesheet" href="css/locale.css" />
     <script src="Script/locale.js"></script>
     <script src="Script/theme.js"></script>
+    <script defer src="Script/list-names.js"></script>
     <script defer src="Script/list-backup.js"></script>
     <script defer src="Script/restore.js"></script>
   </head>
@@ -48,10 +49,25 @@
           <h2 id="backupSummary"></h2>
           <span id="backupDate"></span>
         </div>
-        <div id="changeCounts"></div>
+        <div class="list-impact">
+          <strong id="listTotals"></strong>
+          <div id="changeCounts"></div>
+        </div>
         <details id="listReview">
-          <summary data-fr="Voir le détail des listes">Review list changes</summary>
-          <ul id="backupLists" class="preview-items"></ul>
+          <summary id="compareLists" data-fr="Comparer les listes">Compare lists</summary>
+          <div class="comparison" tabindex="0" role="region" aria-labelledby="compareLists">
+            <table aria-labelledby="compareLists">
+              <thead>
+                <tr>
+                  <th scope="col" data-fr="Liste">List</th>
+                  <th scope="col" data-fr="Actuel">Current</th>
+                  <th scope="col" data-fr="Fichier">Backup</th>
+                  <th scope="col" data-fr="Effet">Change</th>
+                </tr>
+              </thead>
+              <tbody id="backupLists"></tbody>
+            </table>
+          </div>
         </details>
         <section id="siteReview" hidden>
           <h3 id="siteHeading"></h3>

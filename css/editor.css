@@ -2,6 +2,10 @@
 #fastdork-panel-1 {
   --editor-size: 12px;
 }
+.editor-card {
+  --editor-gutter: max(36px, calc(var(--line-digits, 3) * .65 * var(--editor-size) + 8px));
+  --editor-left: calc(var(--editor-gutter) + 8px);
+}
 .editor-meta {
   min-height: 31px;
   padding: 2px 5px 2px 9px;
@@ -122,18 +126,89 @@
 .editor-expanded .editor-grow,
 #fastdork-panel-1:not(.editor-expanded) .editor-shrink { display: none; }
 
-#payload-input,
-.payload-line-number-viewport {
+#editor-find::before {
+  content: "";
+  width: 15px;
+  height: 15px;
+  background: currentColor;
+  mask: var(--fd-icon-search) center / contain no-repeat;
+}
+
+/* Find temporarily uses the toolbar row so neither view loses editor space. */
+#editor-find-bar[hidden],
+#nbrpayload:has(#editor-find-bar:not([hidden])) > :not(#editor-find-bar) {
+  display: none;
+}
+
+#editor-find-bar {
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  border: none;
+}
+
+#editor-query {
+  flex: 1;
+  min-width: 0;
+  height: 24px;
+  padding: 0 7px;
+  border: 1px solid var(--fd-border-strong);
+  border-radius: 5px;
+  background: var(--fd-surface);
+  color: var(--fd-text);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+#editor-matches {
+  margin: 0 4px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+#editor-matches.no-matches { color: var(--fd-danger); }
+
+#payload-input, #editor-highlight, .payload-line-number-viewport {
   margin: 4px 0;
 }
 
-.payload-line-numbers,
-#payload-input {
+.payload-line-numbers, #payload-input, #editor-highlight {
+  font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
   font-size: var(--editor-size);
   line-height: calc(var(--editor-size) + 5px);
 }
 
-#payload-input { height: 85px; }
+.payload-line-number-viewport {
+  width: var(--editor-gutter);
+  background: var(--fd-surface);
+}
+#editor-highlight:not([hidden]) {
+  display: flex;
+  align-items: flex-start;
+  grid-area: 2 / 1;
+  margin-left: var(--editor-left);
+  pointer-events: none;
+  user-select: none;
+  contain: strict;
+  overflow: hidden;
+  white-space: pre;
+}
+
+#editor-highlight > * {
+  flex: none;
+  color: transparent;
+  transform: translate(var(--hit-x), var(--hit-y));
+}
+
+#editor-hit {
+  background: color-mix(in srgb, var(--fd-primary) 40%, transparent);
+  border-radius: 2px;
+}
+
+#payload-input {
+  height: 85px;
+  padding-left: var(--editor-left);
+}
 
 #payload-input:read-only:placeholder-shown {
   font-size: 12px;

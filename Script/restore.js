@@ -35,6 +35,7 @@
     byId("backupConfig").textContent = "";
     byId("backupLists").replaceChildren();
     byId("backupSites").replaceChildren();
+    byId("listTotals").textContent = "";
     byId("changeCounts").replaceChildren();
     copyStatus.textContent = "";
     apply.disabled = true;
@@ -62,29 +63,54 @@
   }
 
   function showListChanges(info, full) {
-    // Match storage keys from the same snapshot used for the confirmation.
-    const current = new Set(info.currentListKeys);
+    const after = full ? info.lists : info.currentLists + info.added;
+    byId("listTotals").textContent = t("Saved lists", "Listes enregistrées") + " · " +
+      number(info.currentLists) + " → " + number(after);
     const labels = {
-      add: t("Add", "Ajout"), skip: t("Skip", "Ignorée"),
-      replace: t("Replace", "Remplacement"), remove: t("Remove", "Suppression"),
+      add: t("Added", "Ajoutée"), skip: t("Skipped", "Ignorée"),
+      replace: t("Changed", "Modifiée"), remove: t("Removed", "Retirée"),
+      keep: t("Identical", "Identique"),
     };
-    const totals = { add: 0, skip: 0, replace: 0, remove: 0 };
-    function row(key, change) {
-      const label = key.slice(5).replace(/^D-/, "Dork · ").replace(/^R-/, t("Result · ", "Résultat · "));
-      addRow(byId("backupLists"), label, labels[change], change);
+    const totals = { remove: 0, replace: 0, add: 0, skip: 0, keep: 0 };
+    const order = Object.keys(totals);
+    const lines = n => n === null ? t("Unknown", "Inconnu") : count(n, t("line", "ligne"));
+    const rows = document.createDocumentFragment();
+    // Surface destructive changes before long runs of identical lists.
+    const changes = [...info.listComparison].sort((a, b) => order.indexOf(a.change) - order.indexOf(b.change));
+    for (const {key, change, draft, current, file, added, removed} of changes) {
+      const row = document.createElement("tr");
+      row.dataset.change = change;
+      const title = document.createElement("th");
+      title.scope = "row";
+      const name = document.createElement("bdi");
+      name.textContent = fdListNames.describe(key, fr).title;
+      title.append(name);
+      const before = document.createElement("td");
+      before.textContent = draft ? t("Draft", "Brouillon") : change === "add" ? "—" : lines(current);
+      const incoming = document.createElement("td");
+      incoming.textContent = change === "remove" ? "—" : lines(file);
+      const effect = document.createElement("td");
+      const badge = document.createElement("span");
+      badge.textContent = labels[change];
+      effect.append(badge);
+      if (added !== undefined) {
+        const detail = document.createElement("small");
+        detail.textContent = added || removed
+          ? "+" + number(added) + " / −" + number(removed)
+          : t("Order or formatting", "Ordre ou format");
+        effect.append(detail);
+      }
+      row.append(title, before, incoming, effect);
+      rows.append(row);
       totals[change]++;
     }
-    for (const { key, skipped } of info.listDetails) {
-      const replace = full && current.delete(key);
-      row(key, replace ? "replace" : skipped ? "skip" : "add");
-    }
-    if (full) for (const key of current) row(key, "remove");
-    byId("listReview").hidden = !byId("backupLists").childElementCount;
+    byId("backupLists").replaceChildren(rows);
+    byId("listReview").hidden = !info.listComparison.length;
     for (const [change, total] of Object.entries(totals)) {
       if (!total) continue;
       const chip = document.createElement("span");
       chip.dataset.change = change;
-      chip.textContent = labels[change] + " · " + number(total);
+      chip.textContent = labels[change] + (fr && total > 1 ? "s" : "") + " · " + number(total);
       byId("changeCounts").append(chip);
     }
   }
@@ -96,8 +122,8 @@
         " " + count(info.drafts, "brouillon") + (info.drafts === 1 ? " sera supprimé." : " seront supprimés.")
       ) : "";
       return t(
-        "This replaces all saved lists and settings." + drafts + " Active imports will stop. This cannot be undone.",
-        "Toutes les listes et tous les réglages seront remplacés." + drafts + " Les imports en cours seront arrêtés. Cette action est irréversible."
+        "This replaces all saved lists and settings." + drafts + " Pins and deletion history will be cleared. Active imports will stop. This cannot be undone.",
+        "Toutes les listes et tous les réglages seront remplacés." + drafts + " Les favoris et l’historique de suppression seront effacés. Les imports en cours seront arrêtés. Cette action est irréversible."
       );
     }
     const added = info.added
@@ -112,7 +138,7 @@
 
   function showPreview(info, full) {
     byId("backupDate").textContent = t("Saved ", "Fichier du ") + new Date(info.exportedAt).toLocaleString(fr ? "fr-FR" : "en-US");
-    byId("backupSummary").textContent = count(info.lists, t("list", "liste")) + " · " + count(info.totalLines, t("line", "ligne"));
+    byId("backupSummary").textContent = t("File", "Fichier") + " · " + count(info.lists, t("list", "liste")) + " · " + count(info.totalLines, t("line", "ligne"));
     showListChanges(info, full);
     byId("siteReview").hidden = !info.sites;
     configuration.hidden = !full;

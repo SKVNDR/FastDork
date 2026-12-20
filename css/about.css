@@ -1,0 +1,127 @@
+/* Keep all six actions visible below the Settings trigger in the popup. */
+@media (max-height: 318px) {
+  #settingsMoreMenu { inset: auto 12px 6px auto; }
+  #settingsMoreMenu button { min-height: 25px; padding-block: 4px; }
+  #settingsMoreMenu hr { margin-block: 2px; }
+}
+
+#about-button {
+  display: flex;
+  align-items: center;
+}
+
+#about-button::before {
+  content: "i";
+  box-sizing: border-box;
+  width: 14px;
+  height: 14px;
+  border: 1.5px solid currentColor;
+  border-radius: 50%;
+  font: bold 11px/12px Georgia, serif;
+  text-align: center;
+}
+
+/* Use the empty end of the Target row without shifting any fields. */
+#release-notice {
+  position: absolute;
+  top: 5px;
+  right: 10px;
+  display: flex;
+  align-items: center;
+  border-radius: 6px;
+  color: var(--fd-warm-text, #904700);
+  background: var(--fd-primary-soft);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fd-primary) 40%, transparent);
+}
+
+#release-notice button,
+#about-dialog button {
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: 17px;
+  font-weight: 500;
+  border-radius: 6px;
+}
+
+#release-notice button {
+  min-width: 22px;
+  height: 22px;
+  outline-offset: -2px;
+}
+
+#release-notice button:first-child {
+  padding: 0 5px 0 9px;
+  font-size: 11px;
+  font-weight: 650;
+}
+
+#release-notice button:hover,
+#about-dialog button:hover {
+  background: color-mix(in srgb, currentColor 9%, transparent);
+}
+
+#about-dialog {
+  width: 404px;
+  max-width: calc(100vw - 24px);
+  max-height: calc(100dvh - 24px);
+  margin: auto;
+  padding: 12px 15px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--fd-border);
+  border-radius: 12px;
+  box-shadow: 0 8px 26px rgb(0 0 0 / 22%);
+  background: var(--fd-surface);
+  color: var(--fd-text);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+#about-dialog::backdrop { background: rgb(0 0 0 / 44%); }
+
+#about-dialog header,
+#about-dialog footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+#about-dialog h2 { margin: 0; font-size: 16px; }
+#about-dialog span { color: var(--fd-muted); }
+#about-dialog button { margin-left: auto; width: 27px; height: 27px; font-size: 21px; }
+#about-dialog h3 { margin: 12px 0 4px; font-size: 13px; }
+#about-dialog ul { margin: 0; padding-left: 17px; color: var(--fd-secondary); }
+#about-dialog li::marker { color: var(--fd-primary); }
+#about-dialog li + li { margin-top: 4px; }
+
+#about-dialog footer {
+  margin-top: 12px;
+  border-top: 1px solid var(--fd-border);
+  padding-top: 9px;
+  column-gap: 14px;
+  font-size: 11px;
+}
+
+#about-dialog footer span { margin-right: auto; }
+#about-dialog a {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--fd-warm-text, #904700);
+  text-decoration: none;
+  font-weight: 600;
+}
+
+#about-dialog a::after {
+  content: "";
+  width: 11px;
+  height: 11px;
+  mask: var(--fd-icon-external) center / contain no-repeat;
+  background: currentColor;
+}
+
+#about-dialog a:hover { text-decoration: underline; }

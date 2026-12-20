@@ -5,13 +5,14 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>FastDork</title>
-    <link rel="stylesheet" href="style.css" />
-    <link rel="stylesheet" href="settings.css" />
-    <link rel="stylesheet" href="notifications.css" />
-    <link rel="stylesheet" href="theme.css" />
-    <link rel="stylesheet" href="editor.css" />
-    <link rel="stylesheet" href="library.css" />
-    <link rel="stylesheet" href="locale.css" />
+    <link rel="stylesheet" href="css/style.css" />
+    <link rel="stylesheet" href="css/settings.css" />
+    <link rel="stylesheet" href="css/notifications.css" />
+    <link rel="stylesheet" href="css/theme.css" />
+    <link rel="stylesheet" href="css/editor.css" />
+    <link rel="stylesheet" href="css/library.css" />
+    <link rel="stylesheet" href="css/locale.css" />
+    <link rel="stylesheet" href="css/about.css" />
     <script src="Script/locale.js"></script>
     <script src="Script/theme.js"></script>
 </head>
@@ -112,6 +113,7 @@
                             <option value="0" disabled selected>Choose a list</option>
                         </select>
                     </label>
+                    <button id="editor-actions" type="button" aria-controls="library-menu" aria-expanded="false" aria-label="List actions" title="List actions" disabled>⋯</button>
                     <div class="import-button-container">
                         <button id="import" class="btn-import">Import</button>
                         <button id="resumeImportBtn" class="btn-import">Resume Import</button>
@@ -120,6 +122,7 @@
                 </div>
                 <p class="import-interruption" role="status" hidden></p>
                 <p id="draftWarning" role="alert" hidden></p>
+                <div id="editor-list-form" hidden></div>
                 <div class="editor-card">
                     <div class="editor-meta" id="nbrpayload">
                         <span id="editor-line-count"><span id="nbr2">0</span> <span id="payload-line-label">Lines</span></span>
@@ -128,6 +131,7 @@
                         <span id="editor-draft-status" role="status" hidden></span>
                         <button type="button" class="tab-link" id="discardDraft" hidden>Discard</button>
                         <div class="editor-tools" role="group" aria-label="Editor tools">
+                            <button id="editor-find" type="button" aria-label="Find in list" aria-controls="editor-find-bar" aria-expanded="false"></button>
                             <button id="editor-undo" type="button" aria-label="Undo" disabled>
                                 <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 3 2 8l5 5M3 8h9a5 5 0 0 1 0 10H9"/></svg>
                             </button>
@@ -146,11 +150,19 @@
                                 </svg>
                             </button>
                         </div>
+                        <div class="editor-tools editor-find-bar" id="editor-find-bar" role="search" hidden>
+                            <input id="editor-query" type="text" autocomplete="off" spellcheck="false" aria-label="Find in list" />
+                            <span id="editor-matches" role="status" aria-atomic="true"></span>
+                            <button type="button" id="editor-prev" aria-label="Previous match"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 12 5-5 5 5"/></svg></button>
+                            <button type="button" id="editor-next" aria-label="Next match"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 8 5 5 5-5"/></svg></button>
+                            <button type="button" id="editor-close" aria-label="Close search"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg></button>
+                        </div>
                     </div>
                     <div class="payload-line-number-viewport" aria-hidden="true">
                         <div id="payload-line-numbers" class="payload-line-numbers"></div>
                     </div>
                     <textarea name="payloadinput" id="payload-input" spellcheck="false" aria-label="List contents" aria-describedby="editor-list-type editor-line-count"></textarea>
+                    <div id="editor-highlight" aria-hidden="true" hidden><span id="editor-prefix"></span><mark id="editor-hit"></mark></div>
                 </div>
                 <div class="editor-toolbar">
                     <button class="adapt" id="clear" title="Clean textarea">Clear</button>
@@ -168,11 +180,13 @@
                         <div class="settings-brand">
                             <img src="img/icon.png" width="26" height="26" alt="" />
                             <strong>FastDork</strong>
-                            <span class="settings-version-label">v<span id="settings-version">1.0.0</span></span>
+                            <span class="settings-version-label">v<span id="settings-version">1.1.0</span></span>
                         </div>
                         <button type="button" id="settingsMoreButton" popovertarget="settingsMoreMenu" aria-label="More settings" title="More settings">⋯</button>
                         <div id="settingsMoreMenu" class="settings-popover" popover role="group" aria-label="More settings">
                             <button type="button" id="appearance-button" popovertarget="appearance-menu" autofocus>Appearance</button>
+                            <button type="button" id="drafts-button" aria-haspopup="dialog">Drafts</button>
+                            <button type="button" id="about-button" aria-haspopup="dialog">About FastDork</button>
                             <hr />
                             <button type="button" id="settings-github-link" class="tab-link github-link" title="Go to GitHub Repository">GitHub</button>
                             <button type="button" id="settings-exploitdb-link" class="tab-link db-link" title="Go to Exploit-DB GHDB">Exploit-DB</button>
@@ -235,11 +249,6 @@
                             <button type="button" id="new-list">New</button>
                         </div>
                         <ul id="library-rows" aria-labelledby="library-title"></ul>
-                        <div id="library-menu" class="settings-popover" popover role="group">
-                            <button id="rename-list" type="button">Rename</button>
-                            <button id="duplicate-list" type="button">Duplicate</button>
-                            <button id="deletelist" type="button">Delete</button>
-                        </div>
                     </div>
                     <form id="library-form" hidden>
                         <div class="settings-panel-title">
@@ -261,9 +270,9 @@
                         </div>
                         <div class="add-list-grid add-list-create-row">
                             <label for="listname">Name</label>
-                            <input id="listname" class="btw" type="text" spellcheck="false" placeholder="List name" maxlength="15" aria-describedby="nameHint" />
+                            <input id="listname" class="btw" type="text" spellcheck="false" placeholder="List name" aria-describedby="nameHint" />
                             <button id="createlist" type="submit" class="xs">Create</button>
-                            <small id="nameHint">Up to 15 letters, numbers or hyphens</small>
+                            <small id="nameHint">Up to 50 characters</small>
                         </div>
                     </form>
                 </div>
@@ -337,9 +346,33 @@
                 <div id="settingsModalButtons" class="modal-button-group"></div>
             </div>
         </div>
+        <div id="library-menu" class="settings-popover" popover role="group">
+            <button id="favorite-list" type="button">Pin to favorites</button>
+            <button id="rename-list" type="button">Rename</button>
+            <button id="duplicate-list" type="button">Duplicate</button>
+            <button id="download-list" type="button" hidden disabled>Download as .txt</button>
+            <hr>
+            <button id="deletelist" type="button">Delete</button>
+        </div>
+        <div id="list-undo" role="status" hidden>
+            <span></span>
+            <button id="undo-delete" type="button">Undo</button>
+            <button id="dismiss-delete" type="button" aria-label="Dismiss">×</button>
+        </div>
+        <dialog id="drafts-dialog" aria-labelledby="drafts-title">
+            <header><strong id="drafts-title">Drafts</strong><button type="button" aria-label="Close">×</button></header>
+            <label><input id="keep-drafts" type="checkbox" /> Keep drafts after restart</label>
+            <p>When enabled, unsaved text stays on this device until saved or discarded. Drafts are excluded from backups.</p>
+            <ul id="draft-rows"></ul>
+            <p id="drafts-message" role="status" hidden></p>
+        </dialog>
+    </div>
+<script src="Script/list-names.js"></script>
 <script src="Script/library.js"></script>
+<script src="Script/drafts.js"></script>
 <script src="Script/editor.js"></script>
 <script src="Script/FastDork.js"></script>
+<script src="Script/about.js"></script>
 <script src="Script/list-backup.js"></script>
 </body>
 

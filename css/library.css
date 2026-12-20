@@ -59,8 +59,8 @@
   border-color: var(--fd-border);
   background: var(--fd-surface);
 }
-#library-menu { inset: auto; width: 144px; }
-#library-menu button {
+#library-menu { inset: auto; width: 194px; }
+#library-menu button:not([hidden]) {
   display: flex;
   align-items: center;
   justify-content: flex-start;
@@ -93,6 +93,15 @@
   --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' stroke='black' fill='none' stroke-linejoin='round' stroke-width='2'%3E%3Cpath d='M4 15 16 3l5 5L9 20l-6 1zM14 5l5 5'/%3E%3C/svg%3E");
 }
 #duplicate-list { --icon: var(--fd-icon-copy); }
+#download-list { --icon: var(--fd-icon-download); }
+#download-list[hidden] + hr { display: none; }
+/* Keep all five actions below the picker in the compact popup. */
+#library-menu:has(#download-list:not([hidden])) button { min-height: 30px; }
+#library-menu hr {
+  margin: 3px 7px;
+  border: 0;
+  border-top: 1px solid var(--fd-border);
+}
 #deletelist { --icon: var(--fd-icon-trash); }
 #library-back { width: 28px; min-height: 28px; padding: 0 0 3px; font-size: 20px; }
 #library-form .settings-panel-title { margin-bottom: 16px; }
@@ -153,4 +162,121 @@
   :where(.library-kind, #library-rows button, button:not(.icetab), .field-shell) {
     transition: border-color .12s;
   }
+}
+
+/* The same menu and name form also work directly in the editor. */
+.editor-top-row {
+  grid-template-columns: minmax(0, 224px) 34px minmax(min(150px, 40%), 1fr);
+  gap: 6px;
+}
+.import-button-container { grid-column: 3; }
+#editor-actions {
+  width: 34px;
+  min-height: var(--editor-control-height);
+  padding: 0;
+  color: var(--fd-secondary);
+  background: var(--fd-surface);
+  border-color: var(--fd-border);
+  font-size: 19px;
+}
+#editor-actions:disabled { visibility: hidden; }
+#editor-actions:is(:hover, [aria-expanded=true], .pinned) {
+  border-color: var(--fd-primary);
+  background: var(--fd-primary-soft);
+  color: var(--fd-warm-text, #984800);
+}
+#drafts-button { display: flex; align-items: center; }
+#library-menu #favorite-list::before {
+  content: "☆";
+  mask: none;
+  background: transparent;
+  font-size: 17px;
+  line-height: 13px;
+}
+#library-menu #favorite-list.pinned::before, .is-favorite::before {
+  content: "★";
+  color: var(--fd-warm-text, #984800);
+  margin-right: 4px;
+}
+#list-tab2 option[data-favorite-type]::before {
+  content: attr(data-favorite-type);
+  color: var(--fd-warm-text, #984800);
+  font-size: 10px;
+  font-weight: 650;
+  text-transform: uppercase;
+  margin-right: 6px;
+}
+#list-tab2 optgroup:is([label="Favorites"], [label="Favoris"]) {
+  color: var(--fd-warm-text, #984800);
+}
+#editor-list-form {
+  padding: 14px;
+  border: 1px solid var(--fd-border);
+  background: var(--fd-surface);
+  border-radius: var(--fd-radius);
+}
+#fastdork-panel-1:has(#editor-list-form:not([hidden])) > :is(.editor-top-row, .editor-card, .editor-toolbar) {
+  display: none;
+}
+#list-undo:not([hidden]) {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  background: var(--fd-surface);
+  border-top: 1px solid var(--fd-border);
+  color: var(--fd-text);
+  height: 38px;
+  font-size: 12px;
+}
+#list-undo span { flex: 1; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
+#list-undo button { min-height: 26px; padding: 4px 8px; }
+#dismiss-delete { border: none; font-size: 17px; }
+body:has(#list-undo:not([hidden])) {
+  height: calc(var(--fd-nav-height) + var(--fd-popup-content-height) + 38px) !important;
+  max-height: none !important;
+  overflow: auto;
+}
+#drafts-dialog {
+  width: min(394px, 94vw);
+  max-height: calc(100dvh - 20px);
+  margin: auto;
+  padding: 12px 15px;
+  border: 1px solid var(--fd-border);
+  border-radius: 12px;
+  background: var(--fd-surface);
+  color: var(--fd-text);
+  box-shadow: 0 8px 26px rgb(0 0 0 / 22%);
+  font-size: 12px;
+  line-height: 1.4;
+  overflow: auto;
+}
+#drafts-dialog::backdrop { background: rgb(0 0 0 / 35%); }
+#drafts-dialog header, #drafts-dialog label, #draft-rows li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+#drafts-dialog header { font-size: 15px; margin-bottom: 10px; }
+#drafts-dialog header button { font-size: 18px; border: 0; min-height: 24px; padding: 0 5px; }
+#drafts-dialog label { justify-content: flex-start; cursor: pointer; font-weight: 650; }
+#keep-drafts { margin: 0; accent-color: var(--fd-primary); }
+#drafts-dialog p { margin: 5px 0; color: var(--fd-secondary); }
+#draft-rows { padding: 0; margin: 10px 0 0; }
+#draft-rows li { padding: 6px 0; border-top: 1px solid var(--fd-border); }
+#draft-rows span { min-width: 0; overflow-wrap: anywhere; font-weight: 600; }
+#draft-rows small { display: block; font-size: 11px; color: var(--fd-secondary); font-weight: 400; }
+#draft-rows button { padding: 4px 8px; min-height: 28px; }
+#drafts-button::before {
+  content: "";
+  background: currentColor;
+  mask: var(--fd-icon-save) center / contain no-repeat;
+  width: 14px;
+  height: 14px;
+}
+@media (max-width: 390px) {
+  .editor-top-row { grid-template-columns: minmax(0, 1fr) 34px; row-gap: 0; }
+  .import-button-container { grid-column: 1 / -1; }
+  .import-button-container button { margin-top: 6px; }
 }

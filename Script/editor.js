@@ -64,6 +64,172 @@ globalThis.FastDorkEditor = (() => {
     return saved + " · " + when;
   }
 
+  // Keep the index small even for very common single characters. The expression
+  // is a literal, and its offsets refer to the original UTF-16 textarea value.
+  function indexMatches(text, term, origin) {
+    if (!term) return { count: 0 };
+    const literal = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const pattern = new RegExp(literal, "giu");
+    const blocks = [];
+    const stride = 256;
+    let count = 0, first = -1;
+    while (pattern.test(text)) {
+      const start = pattern.lastIndex - term.length;
+      if (first < 0 && start >= origin) first = count;
+      if (count % stride === 0) blocks.push(start);
+      count++;
+    }
+    return {
+      count, first: Math.max(0, first),
+      at(index) {
+        pattern.lastIndex = blocks[Math.floor(index / stride)];
+        for (let i = 0; i <= index % stride; i++) pattern.test(text);
+        return pattern.lastIndex - term.length;
+      },
+    };
+  }
+
+  function bindFind(panel, input, currentDraft, shortcut, syncScroll) {
+    const get = name => document.getElementById("editor-" + name);
+    const find = get("find"), bar = get("find-bar"), query = get("query");
+    const counter = get("matches"), prev = get("prev"), next = get("next"), close = get("close");
+    const highlight = get("highlight"), prefix = get("prefix"), hit = get("hit");
+    const title = label("Find in list", "Rechercher dans la liste");
+    shortcut(find, title, "F");
+    query.maxLength = 8192;
+    query.placeholder = title;
+    query.setAttribute("aria-label", title);
+    bar.setAttribute("aria-label", title);
+    for (const [button, hint, key] of [
+      [prev, label("Previous match", "Occurrence précédente"), "Shift+Enter"],
+      [next, label("Next match", "Occurrence suivante"), "Enter"],
+      [close, label("Close search", "Fermer la recherche"), "Escape"],
+    ]) {
+      button.setAttribute("aria-label", hint);
+      button.setAttribute("aria-keyshortcuts", key);
+      button.title = hint + " (" + (language() === "fr" ? key.replace("Enter", "Entrée")
+        .replace("Shift", "Maj").replace("Escape", "Échap") : key) + ")";
+    }
+    let session, matches, index, line, timer;
+
+    // A textarea hides its selection while the query has focus. Mirror only
+    // the prefix of the current line and the match, using inert text nodes.
+    function align() {
+      if (highlight.hidden) return;
+      highlight.style.setProperty("--hit-x", -input.scrollLeft + "px");
+      highlight.style.setProperty("--hit-y", "calc(" + line + "lh - " + input.scrollTop + "px)");
+    }
+    input.addEventListener("scroll", align);
+    function show() {
+      const total = matches.count;
+      counter.textContent = query.value ? (total ? index + 1 : 0) + " / " + total : "";
+      counter.classList.toggle("no-matches", Boolean(query.value) && !total);
+      prev.disabled = next.disabled = total < 2;
+      highlight.hidden = !total;
+      if (!total) {
+        input.setSelectionRange(session.start, session.end);
+        input.scrollTop = session.top;
+        input.scrollLeft = session.left;
+      } else {
+        const start = matches.at(index);
+        const end = start + query.value.length;
+        line = session.lines.findLastIndex(offset => offset <= start);
+        prefix.textContent = session.text.slice(session.lines[line], start);
+        hit.textContent = session.text.slice(start, end);
+        input.setSelectionRange(start, end);
+        const height = parseFloat(getComputedStyle(input).lineHeight);
+        input.scrollTop = line * height - Math.floor(input.clientHeight / height / 2) * height;
+        input.scrollLeft = prefix.offsetWidth - Math.max(0, (highlight.clientWidth - hit.offsetWidth) / 2);
+        align();
+      }
+      syncScroll();
+    }
+    function search() {
+      timer = null;
+      matches = indexMatches(session.text, query.value, session.start);
+      index = matches.first;
+      show();
+    }
+    function step(direction) {
+      if (timer) {
+        clearTimeout(timer);
+        search();
+      }
+      if (!matches.count) return;
+      index = (index + direction + matches.count) % matches.count;
+      show();
+    }
+    function open() {
+      if (find.disabled) return;
+      if (!session) {
+        const text = input.value, start = input.selectionStart, end = input.selectionEnd;
+        const lines = [0];
+        for (let i = text.indexOf("\n"); i !== -1; i = text.indexOf("\n", i + 1)) lines.push(i + 1);
+        session = { draft: currentDraft(), text, start, end, lines, top: input.scrollTop, left: input.scrollLeft };
+        const selection = text.slice(start, end);
+        query.value = selection.length <= query.maxLength && !selection.includes("\n") ? selection : "";
+        bar.hidden = false;
+        find.setAttribute("aria-expanded", "true");
+        search();
+      }
+      query.focus();
+      query.select();
+    }
+    function dismiss() {
+      if (!session) return;
+      clearTimeout(timer);
+      session = matches = timer = null;
+      bar.hidden = highlight.hidden = true;
+      query.value = counter.textContent = prefix.textContent = hit.textContent = "";
+      find.setAttribute("aria-expanded", "false");
+    }
+    find.addEventListener("click", open);
+    prev.addEventListener("click", () => step(-1));
+    next.addEventListener("click", () => step(1));
+    close.addEventListener("click", () => { dismiss(); input.focus({ preventScroll: true }); });
+    bar.addEventListener("focusout", event => {
+      if (event.relatedTarget && !bar.contains(event.relatedTarget)) dismiss();
+    });
+    query.addEventListener("input", () => {
+      if (!session) return;
+      clearTimeout(timer);
+      if (session.text.length < 200000) return search();
+      highlight.hidden = true;
+      counter.textContent = "…";
+      timer = setTimeout(search, 80);
+    });
+    window.addEventListener("keydown", event => {
+      if (!event.defaultPrevented && !event.isComposing && (event.ctrlKey || event.metaKey) &&
+          !event.altKey && !event.shiftKey && event.key.toLowerCase() === "f" &&
+          !find.disabled && panel.classList.contains("tab-active") && !panel.closest("[inert]") &&
+          !panel.querySelector("select:open") && !document.querySelector(":popover-open, dialog[open], #editor-list-form:not([hidden])")) {
+        event.preventDefault();
+        open();
+      }
+    });
+    return {
+      sync(draft) {
+        find.disabled = !draft || input.readOnly;
+        if (session && (draft !== session.draft || session.text !== input.value)) dismiss();
+      },
+      handleKey(event) {
+        if (!session) return false;
+        if (event.key === "Escape") {
+          event.preventDefault();
+          close.click();
+          return true;
+        }
+        if (event.target !== query) return false;
+        if (event.key === "Enter" && !event.ctrlKey && !event.metaKey) {
+          event.preventDefault();
+          step(event.shiftKey ? -1 : 1);
+        }
+        // Keep native undo/redo scoped to the query field.
+        return (!event.ctrlKey && !event.metaKey) || ["z", "y"].includes(event.key.toLowerCase());
+      },
+    };
+  }
+
   function bind(ui, { currentDraft, onEdit, syncScroll }) {
     const byId = id => document.getElementById(id);
     const panel = byId("fastdork-panel-1");
@@ -91,6 +257,8 @@ globalThis.FastDorkEditor = (() => {
     shortcut(byId("save"), label("Save list and remove duplicates", "Enregistrer la liste et retirer les doublons"), "S");
     size.title = label("Editor text size", "Taille du texte de l’éditeur");
     size.setAttribute("aria-label", size.title);
+    const search = bindFind(panel, input, currentDraft, shortcut, syncScroll);
+    search.sync(currentDraft());
 
     const position = () => ({
       start: input.selectionStart, end: input.selectionEnd,
@@ -98,6 +266,7 @@ globalThis.FastDorkEditor = (() => {
     });
     function sync() {
       const draft = currentDraft();
+      search.sync(draft);
       if (pending?.draft !== draft) pending = null;
       undo.disabled = !edits.can(draft, "undo");
       redo.disabled = !edits.can(draft, "redo");
@@ -164,7 +333,9 @@ globalThis.FastDorkEditor = (() => {
     setExpanded(false);
     expand.addEventListener("click", () => setExpanded(!panel.classList.contains("editor-expanded")));
     panel.addEventListener("keydown", event => {
+      if (event.target?.closest?.("#editor-list-form")) return;
       if (event.defaultPrevented || event.isComposing || event.altKey) return;
+      if (search.handleKey(event)) return;
       if (event.key === "Escape" && panel.classList.contains("editor-expanded") &&
           !panel.querySelector("select:open")) {
         event.preventDefault();

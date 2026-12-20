@@ -1,9 +1,9 @@
 {
   "manifest_version": 3,
-  "name": "FastDork v1.0.0",
+  "name": "FastDork v1.1.0",
   "short_name": "FastDork",
   "description": "Manage reusable search lists, review tabs and organize results in your browser.",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "skvndr",
   "icons": {
     "16": "img/icon16.png",
@@ -15,7 +15,7 @@
     "128": "img/icon128.png"
   },
   "background": {
-    "service_worker": "Script/background.js",
+    "service_worker": "Script/worker.js",
     "type": "module"
   },
   "action": {
@@ -35,6 +35,9 @@
     "default_path": "FastDork.html"
   },
   "options_page": "FastDork.html",
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'none'; require-trusted-types-for 'script'; trusted-types 'none'"
+  },
   "permissions": [
     "activeTab",
     "clipboardRead",

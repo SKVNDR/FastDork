@@ -2,6 +2,28 @@ function backupText(en, fr) {
   return document.documentElement?.lang === "fr" ? fr : en;
 }
 
+function downloadFastDorkFile(file, filename) {
+  const link = document.createElement("a");
+  const url = URL.createObjectURL(file);
+  try {
+    link.href = url;
+    link.download = filename;
+    document.body.append(link);
+    link.click();
+  } finally {
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+}
+
+function downloadFastDorkText(name, text) {
+  // Restored lists can have legacy names that are unsafe as filenames.
+  const base = fdListNames.normalize(name);
+  const reserved = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(base);
+  const stem = fdListNames.valid(base) && !reserved ? base : "FastDork";
+  downloadFastDorkFile(new Blob([text], { type: "text/plain;charset=utf-8" }), stem + ".txt");
+}
+
 // Browser CSS parsing is shared by the export check and the restore preview.
 function validateBackupSelectors(data) {
   const fragment = document.createDocumentFragment();
@@ -71,21 +93,9 @@ async function downloadFastDorkBackup({ full, status, beforeRestore = false }) {
         "Cette copie ne passe pas la validation. Corrige tes réglages puis réessaie avant de remplacer tes données. "
       ) + error.message;
     }
-    const file = new Blob([text], {
-      type: "application/json",
-    });
-    const url = URL.createObjectURL(file);
-    const link = document.createElement("a");
-    link.href = url;
     const kind = beforeRestore ? "before-restore" : full ? "backup" : "lists";
-    link.download = `fastdork-${kind}-${exportedAt.slice(0, 10)}.json`;
-    try {
-      document.body.append(link);
-      link.click();
-    } finally {
-      link.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-    }
+    downloadFastDorkFile(new Blob([text], { type: "application/json" }),
+      `fastdork-${kind}-${exportedAt.slice(0, 10)}.json`);
     status.dataset.status = warning ? "error" : "success";
     status.textContent = warning || (full
       ? backupText("Full backup started. Keep the file private.", "Téléchargement de la sauvegarde lancé. Garde ce fichier privé.")
